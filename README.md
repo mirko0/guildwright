@@ -35,7 +35,7 @@ In the [Discord Developer Portal](https://discord.com/developers/applications), 
 2. **OAuth2:** note the Client Secret. Add the redirect `http://localhost:8080/oauth/discord/callback`.
 3. **Bot:** create a token. Turn off **Public Bot** while testing, so only you can add it.
 
-No privileged intents are needed. Turning on **Server Members** under **Bot > Privileged Gateway Intents** also lets the bot list all members; searching by name works without it.
+No privileged intents are needed. Turning on **Server Members** under **Bot > Privileged Gateway Intents** also lets the bot list all members; searching by name works without it. **Message Content** is only for [ticket transcripts](#ticket-transcripts).
 
 ### 2. Configure and start
 
@@ -116,6 +116,7 @@ An interface is a message with buttons and menus that members use themselves. Ju
 - **Private answers:** buttons and menus that reply only to the person who used them.
 - **Forms:** a button opens a pop-up with up to five questions, and the answers are posted in a channel you choose. Staff can get **Accept** and **Decline** buttons there, and accepting can give roles.
 - **Tickets:** a button opens a private thread for the member and your staff, if you like with questions first. Both can close it. Staff can **claim** it, so that everyone sees who helps, and **delete** it for good after a confirmation.
+- **Transcripts:** if you want, a copy of the conversation is saved as a file in a staff channel when a ticket is closed or deleted. See [below](#ticket-transcripts).
 - **Changing it:** ask the AI. The same message is updated.
 
 > Add an "Apply as tester" button that asks for their experience and which plugin they use. Post the answers in #staff-chat, let Staff Team decide, and give accepted people the Tester role. Also a "Get help" button that opens a ticket with Staff Team.
@@ -135,9 +136,20 @@ The Guildwright role must be above the roles it hands out, in **Server Settings 
 
 For tickets, staff and members must be able to see the channel, and members need **Send Messages in Threads** there. Discord adds a role to a ticket only if it has fewer than 100 members. Anyone with **Manage Threads** sees all tickets.
 
+### Ticket transcripts
+
+Off unless you ask for them, for example: "Save transcripts of tickets in #ticket-log." You approve this, because it copies private conversations.
+
+- They need the **Message Content** intent: Discord Developer Portal, your application, **Bot**. If it is off, Guildwright refuses to set them up and says why.
+- The channel must not be visible to everyone. The approval page lists the roles that can read it.
+- Each ticket tells its members that a copy will be saved.
+- The file is a web page with names, times, texts and embeds. Pictures and files are only listed by name.
+- Guildwright reads the messages once, keeps no copy and does not send them to an AI app.
+- If the copy fails, an open ticket is not deleted, and closing one says so in the ticket.
+
 ## Message reading is off
 
-Guildwright does not read what members write. The tool for it exists but is hidden, cannot be allowed when connecting, and has no slash command.
+Apart from ticket transcripts, Guildwright does not read what members write, and AI apps never see it. The tool for it exists but is hidden, cannot be allowed when connecting, and has no slash command.
 
 Setting `ALLOW_MESSAGE_READING=true` offers it to every server. Each owner then still has to run `/mcp messages`, and each user has to tick it when connecting. It also needs the **Message Content** intent. Ask Discord support first, because it sends members' messages to an AI service.
 

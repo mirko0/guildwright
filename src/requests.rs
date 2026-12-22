@@ -10,6 +10,7 @@ use crate::{
     model::{Actor, Member, Server, kind, perm},
     rest::{Call, status},
     tools::quoted,
+    transcript,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,8 @@ pub struct Ticket {
     pub channel: String,
     pub staff: Vec<String>,
     pub text: Option<String>,
+    /// Gets a copy of the conversation when the ticket ends.
+    pub transcript: Option<String>,
 }
 
 /// What a button or menu option asks for or opens. At least one of the two.
@@ -91,6 +94,12 @@ impl Ask {
     pub fn gives(&self) -> Option<(&[String], &[String])> {
         let form = self.form.as_ref().filter(|f| !f.roles.is_empty())?;
         Some((&form.roles, &form.staff))
+    }
+
+    /// Where conversations are copied to, and from where.
+    pub fn copies(&self) -> Option<(&str, &str)> {
+        let ticket = self.ticket.as_ref()?;
+        Some((ticket.transcript.as_deref()?, &ticket.channel))
     }
 }
 
@@ -272,6 +281,7 @@ pub async fn start(app: &SharedApp, asked: Asked<'_>, interaction: &Value) -> Re
             ticket: asked.ask.ticket.is_some(),
             staff: &staff,
             roles: &roles,
+            transcript: asked.ask.copies().and_then(|(to, _)| to.parse().ok()),
         };
         match app.db.add_request(asked.server, &new)? {
             Some(row) => Some(row),
@@ -516,9 +526,14 @@ async fn fill_ticket(
         "The staff will answer here. Add anything else that helps."
     });
     let staff = mentions(&numbers(&ticket.staff));
+    let notice = if ticket.transcript.is_some() {
+        "\n-# When this ticket ends, a copy of the conversation is saved for the staff."
+    } else {
+        ""
+    };
     // Mentioning a role in a private thread is how its members get in.
     let body = json!({
-        "content": format!("<@{user}> {staff}\n{text}"),
+        "content": format!("<@{user}> {staff}\n{text}{notice}"),
         "embeds": [card(sent, &sent.ask.name, "Opened by")],
         "allowed_mentions": { "parse": [], "users": [user.to_string()], "roles": ticket.staff },
         "components": ticket_buttons(row, false),
@@ -662,8 +677,9 @@ fn ticket_button(
         if !app.db.end_request(row.id, "open", "closed", None)? {
             return Ok(reply("This ticket is already closed."));
         }
-        app.tasks.spawn(close(app.clone(), row, who.token));
-        return Ok(json!({ "type": 4, "data": message(&format!("🔒 Closed by <@{}>.", who.id)) }));
+        let closed = message(&format!("🔒 Closed by <@{}>.", who.id));
+        app.tasks.spawn(close(app.clone(), row, who));
+        return Ok(json!({ "type": 4, "data": closed }));
     }
     if !staff {
         return Ok(reply(&format!(
@@ -712,9 +728,18 @@ fn ticket_button(
             } }))
         }
         "delete" => {
-            let mut sure = reply(
-                "Delete this ticket with all its messages, for everyone? This cannot be undone. To keep the conversation, close the ticket instead.",
-            );
+            let keep = match row.transcript {
+                Some(channel) => format!(
+                    "A transcript is saved in <#{channel}> first, without pictures and files."
+                ),
+                None if row.state == "open" => {
+                    "To keep the conversation, close the ticket instead.".into()
+                }
+                None => String::new(),
+            };
+            let mut sure = reply(&format!(
+                "Delete this ticket with all its messages, for everyone? This cannot be undone. {keep}"
+            ));
             sure["data"]["components"] = json!([{ "type": 1, "components": [{
                 "type": 2, "style": 4, "label": "Delete for good",
                 "custom_id": format!("{PREFIX}:{}:erase", row.id),
@@ -757,6 +782,17 @@ fn claimed_card(old: &Value, by: Option<u64>) -> Value {
 
 async fn erase(app: SharedApp, row: RequestRow, who: Person) {
     let Some(thread) = row.channel else { return };
+    // Not saved yet if the ticket was open, or if closing it has not finished.
+    if let Some(problem) = transcript::save(&app, &row, who.id, true).await {
+        if let Err(error) = app.db.end_request(row.id, "deleted", &row.state, None) {
+            tracing::error!(error = log_text(&error), "a ticket could not be restored");
+        }
+        let text = format!(
+            "The ticket was not deleted, because its transcript could not be saved. {problem} To delete it without one, close it first."
+        );
+        answer_later(&app, &who.token, false, &message(&text)).await;
+        return;
+    }
     let reason = format!("Ticket deleted by {}", who.id);
     let mut delete = call(
         row.server,
@@ -843,10 +879,16 @@ fn plain(name: &str) -> String {
     quoted(&name)
 }
 
-async fn close(app: SharedApp, row: RequestRow, token: String) {
+async fn close(app: SharedApp, row: RequestRow, who: Person) {
     let Some(thread) = row.channel else { return };
     // Our answer has to be there first: it would open the thread again.
     tokio::time::sleep(Duration::from_millis(1500)).await;
+    if let Some(problem) = transcript::save(&app, &row, who.id, false).await {
+        let text = format!(
+            "⚠️ No transcript was saved. {problem} The conversation is only in this ticket, so deleting it would lose it."
+        );
+        answer_later(&app, &who.token, true, &message(&text)).await;
+    }
     let body = json!({ "archived": true, "locked": true });
     let path = format!("channels/{thread}");
     let patch = call(row.server, Method::Patch, path, Some(&body));
@@ -859,7 +901,14 @@ async fn close(app: SharedApp, row: RequestRow, token: String) {
             );
         }
         let text = "Discord did not let me close this. Guildwright needs the Manage Threads permission here.";
-        answer_later(&app, &token, false, &message(text)).await;
+        answer_later(&app, &who.token, false, &message(text)).await;
+    } else if row.transcript.is_some()
+        && let Err(error) = app.db.end_transcript(row.id)
+    {
+        tracing::error!(
+            error = log_text(&error),
+            "a transcript could not be marked as done"
+        );
     }
 }
 
@@ -886,9 +935,19 @@ pub fn problems(server: &Server, bot: &Actor, ask: &Ask) -> Vec<String> {
     };
     if let Some(ticket) = &ask.ticket {
         place(&ticket.channel, TICKET_RIGHTS);
+        if let Some(transcript) = &ticket.transcript {
+            place(&ticket.channel, perm::READ_MESSAGE_HISTORY);
+            place(transcript, transcript::RIGHTS);
+        }
     }
     if let Some(channel) = ask.form.as_ref().and_then(|f| f.channel.as_ref()) {
         place(channel, perm::SEND_MESSAGES | perm::EMBED_LINKS);
+    }
+    let copied = ask.copies().and_then(|(to, _)| to.parse().ok());
+    if copied.and_then(|c| transcript::is_public(server, c)) == Some(true) {
+        out.push(format!(
+            "transcripts of {name} are not saved, because everyone can see their channel"
+        ));
     }
     let staff = match (&ask.ticket, &ask.form) {
         (Some(ticket), _) => &ticket.staff[..],

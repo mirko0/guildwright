@@ -167,7 +167,7 @@ pub(super) struct Built {
     /// Why the roles need approval.
     risks: Vec<String>,
     pub roles: Vec<String>,
-    /// Who can give which roles by accepting a form.
+    /// Who can give which roles by accepting a form, and where tickets are copied to.
     pub given: Vec<String>,
     text: usize,
 }
@@ -659,7 +659,7 @@ async fn own_webhook(d: &Draft<'_>, text: &str) -> Result<((Value, Channel), u64
     Ok(((hook, channel), parse_id(text, "webhook_id")?))
 }
 
-/// Whether everything members can do with roles was possible, and approved, before.
+/// Whether everything that needs approval was possible, and approved, before.
 fn same_roles(old: Option<&InterfaceRow>, new: &Controls) -> Result<bool> {
     let Some(old) = old else { return Ok(false) };
     let old: Controls = serde_json::from_str(&old.controls)?;

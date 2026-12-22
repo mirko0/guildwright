@@ -212,6 +212,8 @@ pub struct NewRequest<'a> {
     /// Roles that may decide, and roles that an accepted member gets.
     pub staff: &'a [u64],
     pub roles: &'a [u64],
+    /// The channel for a copy of the ticket's conversation.
+    pub transcript: Option<u64>,
 }
 
 pub struct RequestRow {
@@ -232,10 +234,12 @@ pub struct RequestRow {
     pub created: i64,
     /// The staff member who takes care of a ticket.
     pub claimed_by: Option<u64>,
+    /// The channel that still has to get a copy of the ticket's conversation.
+    pub transcript: Option<u64>,
 }
 
 const REQUEST: &str = "SELECT id, guild_id, name, user_id, ticket, staff, roles, channel_id,
-    message_id, state, reason, created, claimed_by FROM requests";
+    message_id, state, reason, created, claimed_by, transcript FROM requests";
 
 pub struct Action {
     pub at: i64,
@@ -266,6 +270,10 @@ impl Db {
         // Added later: which staff member takes care of a ticket.
         if conn.prepare("SELECT claimed_by FROM requests").is_err() {
             conn.execute_batch("ALTER TABLE requests ADD COLUMN claimed_by TEXT")?;
+        }
+        // Added later: where a copy of the ticket's conversation goes when it ends.
+        if conn.prepare("SELECT transcript FROM requests").is_err() {
+            conn.execute_batch("ALTER TABLE requests ADD COLUMN transcript TEXT")?;
         }
         Ok(Self(Mutex::new(conn)))
     }
@@ -1159,8 +1167,8 @@ impl Db {
     pub fn add_request(&self, guild: u64, new: &NewRequest) -> Result<Option<i64>> {
         self.with(|c| {
             let added = c.execute(
-                "INSERT INTO requests (guild_id, interface_id, name, user_id, ticket, staff, roles, created, changed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) ON CONFLICT DO NOTHING",
+                "INSERT INTO requests (guild_id, interface_id, name, user_id, ticket, staff, roles, created, changed, transcript)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9) ON CONFLICT DO NOTHING",
                 params![
                     guild.to_string(),
                     new.interface.to_string(),
@@ -1169,7 +1177,8 @@ impl Db {
                     new.ticket,
                     ids(new.staff),
                     ids(new.roles),
-                    now()
+                    now(),
+                    new.transcript.map(|c| c.to_string())
                 ],
             )?;
             Ok((added == 1).then(|| c.last_insert_rowid()))
@@ -1208,6 +1217,14 @@ impl Db {
                 params![id, from.map(|u| u.to_string()), to.map(|u| u.to_string())],
             )?;
             Ok(done == 1)
+        })
+    }
+
+    /// The copy of the conversation is there, or the staff know that it is not.
+    pub fn end_transcript(&self, id: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE requests SET transcript = NULL WHERE id = ?1", [id])?;
+            Ok(())
         })
     }
 
@@ -1346,6 +1363,7 @@ fn read_request(r: &rusqlite::Row) -> rusqlite::Result<RequestRow> {
         reason: r.get(10)?,
         created: r.get(11)?,
         claimed_by: place(r.get(12)?),
+        transcript: place(r.get(13)?),
     })
 }
 
@@ -1440,7 +1458,9 @@ mod tests {
         let before = SCHEMA.to_owned()
             + "INSERT INTO requests (guild_id, interface_id, name, user_id, ticket, staff, roles, channel_id, message_id, created, changed)
                VALUES ('1', '2', 'Help', '3', 1, '4,5', '', '6', '7', 0, 0);";
-        assert!(!before.contains("claimed_by"), "it was added later");
+        for later in ["claimed_by", "transcript"] {
+            assert!(!before.contains(later), "it was added later");
+        }
         Connection::open(path)
             .unwrap()
             .execute_batch(&before)
@@ -1449,6 +1469,7 @@ mod tests {
             let db = Db::open(path).unwrap();
             let row = db.last_request(1, 2, "Help", 3).unwrap().unwrap();
             assert_eq!((&*row.staff, row.channel), (&[4, 5][..], Some(6)));
+            assert_eq!(row.transcript, None);
             assert!(db.claim_request(row.id, row.claimed_by, Some(9)).unwrap());
             let row = db.request(1, row.id).unwrap().unwrap();
             assert_eq!(row.claimed_by, Some(9));

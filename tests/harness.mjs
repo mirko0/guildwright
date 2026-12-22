@@ -77,7 +77,10 @@ function violations(method, url, query, type, body) {
     const names = [...body.matchAll(/; name="([^"]+)"/g)].map((m) => m[1]), form = op.body?.["multipart/form-data"];
     if (!form) return [...found, `${at}: takes no form`];
     for (const n of form.required ?? []) if (!names.includes(n)) found.push(`${at}.${n}: missing`);
-    for (const n of names) if (!form.properties[n]) found.push(`${at}.${n}: unknown field`);
+    const known = Object.assign({}, ...[form, ...(form.allOf ?? [])].map((f) => f.properties)), message = op.body["application/json"];
+    for (const n of names) if (!known[n] && !(n === "payload_json" && message)) found.push(`${at}.${n}: unknown field`);
+    const payload = /; name="payload_json"\r\n\r\n([^]*?)\r\n--/.exec(body);
+    if (payload) found.push(...problems(message, JSON.parse(Buffer.from(payload[1], "latin1")), at));
   } else if (body) {
     // Discord's documentation uses text for permissions and accepts it; only the API description says number.
     body = body.replace(/"(default_member_permissions|permissions|allow|deny)":"(\d+)"/g, '"$1":$2');
@@ -109,7 +112,7 @@ export const check = (name, ok, detail = "") => { assert.ok(ok, `${name} ${typeo
 export class World {
   calls = []; violations = []; identified = []; resumed = []; voice = []; sockets = []; audit = [];
   discordUser = OWNER; no2fa = new Set(); eventPlace = VOICE; voiceIn = STAGE; rule = {}; nextId = 600000000000000001n; log = ""; hook = null;
-  shards = 2; reading = true; messages = {}; nonces = {}; bans = {}; expired = {}; answers = {}; clicks = 0;
+  shards = 2; reading = true; flags = 1 << 19; messages = {}; nonces = {}; bans = {}; expired = {}; answers = {}; clicks = 0;
 
   constructor() {
     const everyone = bit(10, 11, 16, 20, 21), mod = bit(1, 4, 13, 27, 28, 34, 40);
@@ -158,6 +161,8 @@ export class World {
     const call = { method: req.method, url: req.url, path: url, query, body: text, headers: req.headers, reason: decodeURIComponent(req.headers["x-audit-log-reason"] ?? "") };
     this.calls.push(call);
     try { call.json = JSON.parse(text); } catch {}
+    const sent = /name="payload_json"\r\n\r\n([^]*?)\r\n--[^]*name="files\[0\]"; filename="([^"]+)"\r\n\r\n([^]*)\r\n--/.exec(text);
+    if (sent) { call.json = JSON.parse(sent[1]); call.file = { name: sent[2], text: sent[3] }; }
     const user = req.headers.authorization === "Bearer user-token";
     if (url === "/oauth2/token") return send({ access_token: "user-token", token_type: "Bearer" });
     if (url === "/oauth2/token/revoke") return send({});
@@ -182,6 +187,7 @@ export class World {
     const missing = (what) => [{ message: "Unknown " + what, code: 10000 }, 404], id = () => String(this.nextId++), key = `${method} ${url}`;
     let m;
     if (url === "/gateway/bot") return [{ url: `ws://127.0.0.1:${this.discord.address().port}`, shards: 2, session_start_limit: { total: 1000, remaining: 1000, reset_after: 86400000, max_concurrency: 16 } }];
+    if (url === "/applications/@me") return [{ id: BOT, flags: this.flags }];
     if (url === `/applications/${BOT}/commands`) return [[{ id: "810000000000000001", name: "mcp" }]];
     if (url === "/sticker-packs") return [{ sticker_packs: [{ name: "Wumpus", stickers: [{ id: "1", name: "wave" }] }] }];
     if (url === "/soundboard-default-sounds") return [[{ sound_id: "1", name: "quack", emoji_name: "🦆" }]];
@@ -285,11 +291,13 @@ export class World {
     }
     if (rest === "/messages" && method === "POST") {
       if (json.enforce_nonce && this.nonces[json.nonce]) return [this.nonces[json.nonce]];
-      const made = { id: String(this.nextId++), channel_id: id, author: account(BOT), ...json };
+      const made = { id: String(this.nextId++), channel_id: id, type: 0, timestamp: "2026-01-31T18:30:00.000000+00:00", author: account(BOT), ...json, ...(call.file && { file: call.file }) };
       this.messages[made.id] = made;
       if (json.enforce_nonce) this.nonces[json.nonce] = made;
       return [made];
     }
+    // The oldest ones after that message, but the newest of them first.
+    if (rest === "/messages" && query.has("after")) return [Object.values(this.messages).filter((x) => x.channel_id === id && BigInt(x.id) > BigInt(query.get("after"))).sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1)).slice(0, Number(query.get("limit"))).reverse()];
     if (rest === "/messages") return [Object.values(this.messages).filter((x) => x.channel_id === id)];
     if (rest === "/messages/pins") return [{ items: [{ pinned_at: "2026-01-01T00:00:00Z", message: this.messages[BOT_MESSAGE] }], has_more: false }];
     if ((m = rest.match(/^\/messages\/(\d+)$/))) {

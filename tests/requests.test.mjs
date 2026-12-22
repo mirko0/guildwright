@@ -1,4 +1,5 @@
 // Forms, staff decisions and tickets: asking, deciding, closing, and what must never work.
+import assert from "node:assert/strict";
 import { run, check, until, bit, MINE, THEIRS, TEXT, HIDDEN, NEWS, FORUM, OWNER, MOD, GUEST, BOSS, MOD_ROLE, LOW_ROLE, BOSS_ROLE } from "./harness.mjs";
 
 const PRIVATE = 64;
@@ -207,6 +208,55 @@ await run("Forms and tickets", async (w) => {
   check("but deleted, and Discord's audit log says by whom", r.type === 7 && w.last("DELETE", ticket.id).reason === `Ticket deleted by ${MOD}`, r);
   check("deleting twice does nothing", (await w.click(MOD, "1", sure, { channel: ticket.id })).text.includes("faster"));
   check("then the member can open a new one", (await w.click(OWNER, desk.message.id, id)).text.includes("<#"));
+
+  console.log("Transcripts");
+  const copied = (more) => button({ ticket: { staff_role_ids: [MOD_ROLE], transcript_channel_id: HIDDEN, ...more } });
+  await refused("transcripts that everyone can read", copied({ transcript_channel_id: TEXT }), "Everyone can see");
+  w.flags = 0;
+  await refused("transcripts without the message intent", copied(), "Message Content intent");
+  w.flags = 1 << 18;
+  const kept_ = await save("transcripts", { channel_id: TEXT, title: "Kept", blocks: [copied()] }, true), Keep = controls(kept_.message).Go;
+  check("the preview says who can read them", kept_.preview.includes("copied to") && kept_.preview.includes("can be read by") && kept_.preview.includes("Mods"), kept_.preview);
+  check("a new text needs no new approval", (await call("save_interface", { interface_id: kept_.message.id, title: "Kept", blocks: [copied({ text: "Hi." })] })).data?.status === "done");
+  check("but copying another button's tickets does", (await call("preview_changes", { changes: [{ tool: "save_interface", arguments: { interface_id: desk.message.id, title: "Help", blocks: [copied()] } }] })).data?.status === "needs_approval");
+  // Members can open five tickets at once, and this one has. A restart forgets that, but no setting.
+  await w.stop(); await w.start();
+  const openOne = async () => { r = await w.click(GUEST, kept_.message.id, controls(w.messages[kept_.message.id]).Go); assert.ok(r.text.includes("ticket is open"), r.text); ticket = threads().at(-1); first = newest(ticket.id); };
+  const say = (author, content, more) => { const id = String(w.nextId++); w.messages[id] = { id, channel_id: ticket.id, type: 0, timestamp: "2026-01-31T18:31:00+00:00", author: { id: author, username: "user" + author.slice(-1), global_name: "Name" }, content, ...more }; };
+  const files = () => Object.values(w.messages).filter((m) => m.file && m.channel_id === HIDDEN);
+  await openOne();
+  check("members are told", first.content.includes("copy of the conversation"), first);
+  for (let i = 0; i < 230; i++) say(GUEST, `line ${i} of the talk`);
+  say(MOD, `<b>bold</b> for <@${GUEST}>`, { mentions: [{ id: GUEST, username: "user" + GUEST.slice(-1) }], attachments: [{ filename: "log.txt", size: 2048 }] });
+  await w.click(MOD, first.id, controls(first)["Close ticket"]);
+  await until("the ticket is locked", () => ticket.thread_metadata.locked);
+  let [copy] = files();
+  check("closing saves the whole conversation, in order", files().length === 1 && copy.file.name.endsWith(".html") && copy.file.text.indexOf("line 0 of") > 0 && copy.file.text.indexOf("line 0 of") < copy.file.text.indexOf("line 99 of") && copy.file.text.indexOf("line 99 of") < copy.file.text.indexOf("line 229 of") && copy.embeds[0].description.includes("Messages: 232"), copy?.embeds);
+  check("names are readable and nothing becomes HTML", copy.file.text.includes("&lt;b&gt;bold&lt;/b&gt; for @user") && copy.file.text.includes("log.txt (2 KB)") && !copy.allowed_mentions.parse.length, copy.embeds);
+  const erase = async () => w.click(MOD, "1", (await w.click(MOD, first.id, controls(first).Delete)).menu.custom_id, { channel: ticket.id });
+  await erase(); await until("the closed ticket is gone", () => !threads().includes(ticket));
+  check("deleting a closed ticket saves no second one", files().length === 1);
+
+  await openOne(); say(GUEST, "only here");
+  w.flags = 0;
+  r = await w.click(MOD, first.id, controls(first).Delete);
+  check("deleting says that a transcript comes first", r.text.includes(`saved in <#${HIDDEN}> first`), r);
+  await erase(); await until("staff hear why", () => Object.values(w.answers).some((a) => a.content?.includes("was not deleted")));
+  check("without a transcript, an open ticket is not deleted", threads().includes(ticket) && files().length === 1);
+  w.flags = 1 << 19;
+  await erase(); await until("the open ticket is gone", () => !threads().includes(ticket));
+  copy = files().at(-1);
+  check("with one, it is", files().length === 2 && copy.file.text.includes("only here") && copy.embeds[0].description.includes("Deleted by") && !copy.file.text.includes("discord.com/channels"), copy.embeds);
+
+  await openOne();
+  staffRoom.permission_overwrites[0].deny = "0"; w.event("CHANNEL_UPDATE", staffRoom); await pause();
+  check("a channel that became public is reported", (await call("list_interfaces", {})).data.interfaces.find((i) => i.interface_id === kept_.message.id).problems?.some((p) => p.includes("everyone can see")));
+  await w.click(MOD, first.id, controls(first)["Close ticket"]);
+  await until("it is closed anyway", () => ticket.thread_metadata.locked);
+  check("and gets no transcripts, which the ticket says", files().length === 2 && Object.values(w.answers).some((a) => a.content?.includes("No transcript was saved")));
+  staffRoom.permission_overwrites[0].deny = "1024"; w.event("CHANNEL_UPDATE", staffRoom); await pause();
+  await erase(); await until("it can be deleted then", () => !threads().includes(ticket));
+  check("conversations are not in the log", w.logIsClean("of the talk", "only here"));
 
   console.log("Discord refuses");
   const open = threads().length;

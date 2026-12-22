@@ -86,7 +86,7 @@ Endpoint-level detail is in [DISCORD_API_AUDIT.md](DISCORD_API_AUDIT.md).
 | Tool | Does | Approval |
 |---|---|---|
 | `list_interfaces` | Lists messages with buttons and menus and their problems, or shows one completely | |
-| `save_interface` | Post or change one: buttons and menus that give or take roles, answer privately, ask questions in a form, open a ticket or open links | When it or a staff decision changes roles, or it uses a webhook's name |
+| `save_interface` | Post or change one: buttons and menus that give or take roles, answer privately, ask questions in a form, open a ticket or open links | When it or a staff decision changes roles, it saves ticket transcripts, or it uses a webhook's name |
 | `delete_interface` | Delete one; members keep their roles | |
 
 ### Live features
@@ -101,6 +101,7 @@ Other limits:
 
 - An interface never gives a role with powerful permissions, not even with approval. This is checked on every click too. A server can have 100 interfaces, and a member can click 10 times at once, then once every 2 seconds. A member can send 5 forms or tickets at once, then one every 2 minutes.
 - Staff roles of a ticket can claim, close and permanently delete it, even without Manage Threads. The preview says so.
+- Transcripts of tickets need the Message Content intent and a channel that not everyone can see. Turning them on, or changing where they go, needs approval. A file holds up to 5,000 messages or 8 MB.
 - Messages that the bot posted for someone else can only be edited by members with Manage Messages.
 - One plan holds up to 250 steps and 500 entries. Each user can make 300 calls at once, then 2 per second, and 2,000 changes or plans a day.
 

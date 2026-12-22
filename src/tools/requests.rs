@@ -10,6 +10,7 @@ use crate::{
     model::kind,
     plan::id,
     requests::{self, Ask, TICKET_MEMBER, TICKET_RIGHTS, rights},
+    transcript,
 };
 use serde::Serialize;
 
@@ -58,6 +59,8 @@ pub struct Ticket {
     staff_role_ids: Vec<String>,
     /// First message in the ticket, up to 1500 characters.
     text: Option<String>,
+    /// Only if the user wants transcripts: a channel only staff can see. When a ticket is closed or deleted, a copy of the conversation is posted there as a file. Members are told.
+    transcript_channel_id: Option<String>,
 }
 
 /// Checks a form, a ticket or both, and makes their references final.
@@ -246,6 +249,13 @@ async fn check_ticket(
     if let Some(text) = &ticket.text {
         out.details.push(format!("text in the ticket: {text}"));
     }
+    let transcript = match &mut ticket.transcript_channel_id {
+        Some(text) => {
+            check_transcript(d, out, text, &channel).await?;
+            Some(text.clone())
+        }
+        None => None,
+    };
     if rights(&d.access.server, 0, &[], channel.id)
         .is_some_and(|p| p & TICKET_MEMBER != TICKET_MEMBER)
     {
@@ -257,7 +267,54 @@ async fn check_ticket(
         channel: place,
         staff: ticket.staff_role_ids.clone(),
         text: ticket.text.clone(),
+        transcript,
     })
+}
+
+async fn check_transcript(
+    d: &Draft<'_>,
+    out: &mut Built,
+    text: &mut String,
+    tickets: &Channel,
+) -> Result<()> {
+    if !transcript::can_read(d.app).await? {
+        return deny(
+            "Transcripts need the Message Content intent, which is off for this bot. The person who runs Guildwright can turn it on in Discord's Developer Portal, on the Bot page.",
+        );
+    }
+    d.access
+        .require(perm::READ_MESSAGE_HISTORY, existing(tickets))?;
+    let found = writable(d, text).await?;
+    let name = quoted(&found.name);
+    if found.is_thread() {
+        return deny("Transcripts cannot go to a thread. Use a channel.");
+    }
+    d.access.require(transcript::RIGHTS, existing(&found))?;
+    let server = &d.access.server;
+    if transcript::is_public(server, found.id) == Some(true) {
+        return deny(format!(
+            "Everyone can see {name}, and tickets are private. Use a channel only staff can see for transcripts."
+        ));
+    }
+    *text = id(found.id);
+    out.details.push(format!(
+        "saves the conversation as a file in {name} when a ticket ends, and tells members so"
+    ));
+    // Nobody can read these yet if this plan creates the channel.
+    let readers: Vec<_> = (server.roles.iter())
+        .filter(|r| !r.managed && r.id != server.id)
+        .filter(|r| {
+            rights(server, 0, &[r.id], found.id).is_some_and(|p| p & perm::VIEW_CHANNEL != 0)
+        })
+        .map(|r| quoted(&r.name))
+        .collect();
+    if !readers.is_empty() {
+        out.details
+            .push(format!("{name} can be read by {}", readers.join(", ")));
+    }
+    out.given
+        .push(format!("private tickets are copied to {name}"));
+    Ok(())
 }
 
 /// Checks roles that have to see a channel, and that are notified there if `notify`.

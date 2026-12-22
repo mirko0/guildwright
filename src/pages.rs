@@ -415,7 +415,7 @@ pub fn home(config: &Config) -> Response {
     let messages = if config.message_reading {
         "<div><h3>Messages stay closed at first</h3><p>An AI app can read messages only after the server's owner allows it with <code>/mcp messages</code> and you tick it for that app.</p></div>"
     } else {
-        "<div><h3>Your members' messages stay private</h3><p>Guildwright can post for you, but it never reads what members write.</p></div>"
+        "<div><h3>Your members' messages stay private</h3><p>Guildwright can post for you, but AI apps never see what members write.</p></div>"
     };
     let main = format!(
         "<section class='wrap hero'><div class=stack><h1>Manage your Discord server by asking Claude</h1>\
@@ -457,7 +457,7 @@ pub fn privacy(config: &Config) -> Response {
     let reading = if config.message_reading {
         "It includes messages only if the server's owner switched that on and you allowed it when connecting."
     } else {
-        "Messages that members write are never read or sent."
+        "Messages that members write are never read or sent for this."
     };
     let body = format!(
         "<div class='wrap wrap--app app'><div class=prose><h1>Privacy</h1><p class=muted>Last changed on 22 December 2026.</p>\
@@ -468,6 +468,7 @@ pub fn privacy(config: &Config) -> Response {
 <li>Planned changes, including the text of messages to be posted, and saved copies of a server's settings, roles and channels. Deleted after 30 days</li>\
 <li>Messages with buttons or menus made through AI: their text, what each button does, and who made them. Kept until they are deleted. Which members press them is not stored, except for the next point</li>\
 <li>Tickets, and forms that staff decide about: who sent them, which button they used, which staff member claimed a ticket, how it ended and the reason that staff gave. Deleted 90 days after they end, or after a year. The answers themselves are only posted in the Discord server</li>\
+<li>Transcripts are not stored here. If a server's staff turned them on, a ticket's messages are read once when it ends and posted as a file in a channel of that server. The ticket tells members so</li>\
 <li>While you are signed in to the panel or an approval page, for up to 30 minutes: your username and a cookie. There are no tracking cookies</li>\
 <li>Daily backups of the above, kept for 7 days</li></ul>\
 <p>Your Discord password is never seen, and Discord's login token is thrown away at once. Messages and member lists are not stored: while a server's owner manages access, the list is kept in memory for up to two minutes. The panel loads pictures of servers and members from Discord.</p>\

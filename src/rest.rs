@@ -61,6 +61,8 @@ struct Breaker {
 }
 
 pub struct Upload {
+    /// What Discord calls the file in this request.
+    pub field: &'static str,
     pub file_name: String,
     pub bytes: Vec<u8>,
 }
@@ -240,7 +242,11 @@ fn build(call: &Call) -> Result<Request> {
                 );
             }
         }
-        request = request.form(form.file_part(b"file", file.file_name.as_bytes(), &file.bytes));
+        request = request.form(form.file_part(
+            file.field.as_bytes(),
+            file.file_name.as_bytes(),
+            &file.bytes,
+        ));
     } else if let Some(body) = call.body {
         request = request.json(body);
     }

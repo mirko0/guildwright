@@ -796,6 +796,7 @@ async fn execute(
         let file = crate::files::load(app, address).await?;
         if field == "file" {
             upload = Some(Upload {
+                field: "file",
                 file_name: format!("file.{}", file.extension),
                 bytes: file.bytes,
             });

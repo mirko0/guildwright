@@ -71,13 +71,24 @@ pub struct Control {
 }
 
 impl Control {
-    /// What it does with roles, without texts. None if it has nothing to do with roles.
+    /// What it does that needs approval, without texts: roles that change, and copies of tickets.
     pub fn effect(&self) -> Option<Value> {
         let roles: Vec<_> = (self.choices.iter())
             .map(|c| (&c.roles, c.mode, c.ask.as_ref().and_then(Ask::gives)))
             .collect();
-        let any = (roles.iter()).any(|(r, _, by_staff)| !r.is_empty() || by_staff.is_some());
-        any.then(|| json!([self.needs, self.menu.as_ref().map(|m| m.several), roles]))
+        let copies: Vec<_> = (self.choices.iter())
+            .map(|c| c.ask.as_ref().and_then(Ask::copies))
+            .collect();
+        let any = (roles.iter()).any(|(r, _, by_staff)| !r.is_empty() || by_staff.is_some())
+            || copies.iter().any(Option::is_some);
+        any.then(|| {
+            json!([
+                self.needs,
+                self.menu.as_ref().map(|m| m.several),
+                roles,
+                copies
+            ])
+        })
     }
 }
 

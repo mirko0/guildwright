@@ -17,6 +17,7 @@ mod requests;
 mod rest;
 mod time;
 mod tools;
+mod transcript;
 mod web;
 
 use anyhow::{Context, Result};
