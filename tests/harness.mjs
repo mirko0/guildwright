@@ -496,13 +496,14 @@ export class World {
    * A member uses a button, or chooses `values` in a menu. Waits for the final answer.
    * `type` is Discord's number for the first one: 4 answers at once, 5 and 6 answer later.
    */
-  async click(user, message, custom_id, { values, submit, guild = MINE, permissions = "0", ...how } = {}) {
+  async click(user, message, custom_id, { values, submit, channel, guild = MINE, permissions = "0", ...how } = {}) {
     const token = "click-secret-" + ++this.clicks;
     // `submit` sends a pop-up back, with an answer for each field: a text, or a list of choices.
     const fields = submit && { components: Object.entries(submit).map(([id, v]) => ({ type: 18, component: { custom_id: id, ...(Array.isArray(v) ? { type: 3, values: v } : { type: 4, value: v }) } })) };
-    const { status, json } = await this.interaction(JSON.stringify({ type: submit ? 5 : 3, token, guild_id: guild, member: { user: { id: user, username: account(user).username }, roles: this.server.members[user] ?? [], permissions }, message: this.messages[message] ?? { id: message }, data: { custom_id, ...(fields ?? { component_type: values ? 3 : 2, values }) } }), how);
+    const { status, json } = await this.interaction(JSON.stringify({ type: submit ? 5 : 3, token, guild_id: guild, member: { user: { id: user, username: account(user).username }, roles: this.server.members[user] ?? [], permissions }, message: this.messages[message] ?? { id: message }, channel_id: channel ?? this.messages[message]?.channel_id, data: { custom_id, ...(fields ?? { component_type: values ? 3 : 2, values }) } }), how);
     if (json?.type === 5 || json?.type === 6) await until("the click is answered", () => this.answers[token]);
     const data = this.answers[token] ?? json?.data;
+    if (json?.type === 7 && this.messages[message]) Object.assign(this.messages[message], json.data);
     if (json?.type === 6 && !data.further && this.messages[message]) Object.assign(this.messages[message], data);
     return { status, custom_id: json?.data?.custom_id, type: json?.type, flags: json?.data?.flags, text: data?.content, menu: data?.components?.[0]?.components?.[0], data };
   }

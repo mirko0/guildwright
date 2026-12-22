@@ -467,7 +467,7 @@ pub fn privacy(config: &Config) -> Response {
 <li>Changes made through AI and changes of access: who asked, with which app, what changed and the result. Deleted after 90 days</li>\
 <li>Planned changes, including the text of messages to be posted, and saved copies of a server's settings, roles and channels. Deleted after 30 days</li>\
 <li>Messages with buttons or menus made through AI: their text, what each button does, and who made them. Kept until they are deleted. Which members press them is not stored, except for the next point</li>\
-<li>Tickets, and forms that staff decide about: who sent them, which button they used, how it ended and the reason that staff gave. Deleted 90 days after they end, or after a year. The answers themselves are only posted in the Discord server</li>\
+<li>Tickets, and forms that staff decide about: who sent them, which button they used, which staff member claimed a ticket, how it ended and the reason that staff gave. Deleted 90 days after they end, or after a year. The answers themselves are only posted in the Discord server</li>\
 <li>While you are signed in to the panel or an approval page, for up to 30 minutes: your username and a cookie. There are no tracking cookies</li>\
 <li>Daily backups of the above, kept for 7 days</li></ul>\
 <p>Your Discord password is never seen, and Discord's login token is thrown away at once. Messages and member lists are not stored: while a server's owner manages access, the list is kept in memory for up to two minutes. The panel loads pictures of servers and members from Discord.</p>\

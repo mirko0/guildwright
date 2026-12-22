@@ -115,7 +115,7 @@ An interface is a message with buttons and menus that members use themselves. Ju
 - **Roles:** a button gives a role, takes it, or both in turn. A menu lets members have one of its roles, or several. Either can be limited to members with a certain role.
 - **Private answers:** buttons and menus that reply only to the person who used them.
 - **Forms:** a button opens a pop-up with up to five questions, and the answers are posted in a channel you choose. Staff can get **Accept** and **Decline** buttons there, and accepting can give roles.
-- **Tickets:** a button opens a private thread for the member and your staff, if you like with questions first. Both can close it.
+- **Tickets:** a button opens a private thread for the member and your staff, if you like with questions first. Both can close it. Staff can **claim** it, so that everyone sees who helps, and **delete** it for good after a confirmation.
 - **Changing it:** ask the AI. The same message is updated.
 
 > Add an "Apply as tester" button that asks for their experience and which plugin they use. Post the answers in #staff-chat, let Staff Team decide, and give accepted people the Tester role. Also a "Get help" button that opens a ticket with Staff Team.
@@ -127,6 +127,7 @@ What keeps it safe:
 - Members can never give themselves a role with powerful permissions, in the server or in one channel. This is checked again on every click, so a button stops working if its role becomes powerful later.
 - Accepting a form cannot give such a role either, and nobody decides about their own request, except administrators.
 - You approve every interface that changes roles, and every later change to what it does with them or who decides.
+- Only staff can claim or delete tickets, and nobody but administrators their own. Discord's audit log shows who deleted one.
 - Clicks only do what is stored for that button. No AI is involved, and clicks are not stored. Answers to forms are only in Discord; Guildwright just remembers who asked and how it ended.
 - `/mcp pause` stops the AI but leaves buttons working. `/mcp interfaces` turns the buttons off.
 

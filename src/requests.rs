@@ -521,10 +521,7 @@ async fn fill_ticket(
         "content": format!("<@{user}> {staff}\n{text}"),
         "embeds": [card(sent, &sent.ask.name, "Opened by")],
         "allowed_mentions": { "parse": [], "users": [user.to_string()], "roles": ticket.staff },
-        "components": [{ "type": 1, "components": [{
-            "type": 2, "style": 2, "label": "Close ticket", "emoji": { "id": null, "name": "🔒" },
-            "custom_id": format!("{PREFIX}:{row}:close"),
-        }] }],
+        "components": ticket_buttons(row, false),
     });
     let path = format!("channels/{thread}/messages");
     let posted = app
@@ -532,6 +529,25 @@ async fn fill_ticket(
         .call(call(sent.server, Method::Post, path, Some(&body)))
         .await?;
     id(&posted["id"]).context("Discord did not return the message")
+}
+
+fn ticket_buttons(row: i64, claimed: bool) -> Value {
+    let button = |style: u8, label: &str, emoji: &str, action: &str| {
+        json!({
+            "type": 2, "style": style, "label": label, "emoji": { "id": null, "name": emoji },
+            "custom_id": format!("{PREFIX}:{row}:{action}"),
+        })
+    };
+    let claim = if claimed {
+        button(2, "Release", "↩️", "release")
+    } else {
+        button(3, "Claim", "🙋", "claim")
+    };
+    json!([{ "type": 1, "components": [
+        claim,
+        button(2, "Close ticket", "🔒", "close"),
+        button(4, "Delete", "🗑️", "delete"),
+    ] }])
 }
 
 // ---------- deciding ----------
@@ -554,11 +570,19 @@ pub fn act(app: &SharedApp, interaction: &Value) -> Result<Value> {
     let Some(row) = app.db.request(server, number)? else {
         return gone();
     };
-    // The button must be the one that we posted for this request.
-    if id(&interaction["message"]["id"]) != row.message
-        || row.ticket != (action == "close")
-        || !matches!(action, "close" | "accept" | "decline")
-    {
+    // The button must be the one that we posted for this request. The one that confirms a deletion
+    // stands in a private message, but in the same ticket.
+    let ours = match action {
+        "accept" | "decline" => !row.ticket && id(&interaction["message"]["id"]) == row.message,
+        "claim" | "release" | "close" | "delete" => {
+            row.ticket && id(&interaction["message"]["id"]) == row.message
+        }
+        "erase" => {
+            row.ticket && row.message.is_some() && id(&interaction["channel_id"]) == row.channel
+        }
+        _ => false,
+    };
+    if !ours {
         return gone();
     }
     if app.db.interfaces_off(server)? {
@@ -567,17 +591,8 @@ pub fn act(app: &SharedApp, interaction: &Value) -> Result<Value> {
     let permissions = id(&interaction["member"]["permissions"]).unwrap_or(0);
     let admin = permissions & perm::ADMINISTRATOR != 0;
     let staff = admin || who.roles.iter().any(|r| row.staff.contains(r));
-    if action == "close" {
-        if !staff && who.id != row.user {
-            return Ok(reply(
-                "Only the staff or the person who asked can close this.",
-            ));
-        }
-        if !app.db.end_request(row.id, "open", "closed", None)? {
-            return Ok(reply("This ticket is already closed."));
-        }
-        app.tasks.spawn(close(app.clone(), row, who.token));
-        return Ok(json!({ "type": 4, "data": message(&format!("🔒 Closed by <@{}>.", who.id)) }));
+    if row.ticket {
+        return ticket_button(app, interaction, action, row, who, staff, admin);
     }
     if !staff {
         return Ok(reply(&format!(
@@ -626,6 +641,143 @@ pub fn act(app: &SharedApp, interaction: &Value) -> Result<Value> {
     app.tasks.spawn(decide(app.clone(), decided));
     // Leaves the message as it is until the roles are there.
     Ok(json!({ "type": 6 }))
+}
+
+/// Someone used a button in a ticket.
+fn ticket_button(
+    app: &SharedApp,
+    interaction: &Value,
+    action: &str,
+    row: RequestRow,
+    who: Person,
+    staff: bool,
+    admin: bool,
+) -> Result<Value> {
+    if action == "close" {
+        if !staff && who.id != row.user {
+            return Ok(reply(
+                "Only the staff or the person who asked can close this.",
+            ));
+        }
+        if !app.db.end_request(row.id, "open", "closed", None)? {
+            return Ok(reply("This ticket is already closed."));
+        }
+        app.tasks.spawn(close(app.clone(), row, who.token));
+        return Ok(json!({ "type": 4, "data": message(&format!("🔒 Closed by <@{}>.", who.id)) }));
+    }
+    if !staff {
+        return Ok(reply(&format!(
+            "Only {} can do this.",
+            mentions(&row.staff)
+        )));
+    }
+    if who.id == row.user && !admin && action != "release" {
+        return Ok(reply("Someone else has to do this with your own ticket."));
+    }
+    match action {
+        "claim" | "release" => {
+            let claim = action == "claim";
+            match row.claimed_by {
+                _ if row.state != "open" => return Ok(reply("This ticket is already closed.")),
+                Some(by) if claim => return Ok(reply(&format!("<@{by}> already claimed this."))),
+                Some(by) if by != who.id && !admin => {
+                    return Ok(reply(&format!("Only <@{by}> can release this.")));
+                }
+                None if !claim => return Ok(reply("Nobody has claimed this.")),
+                _ => {}
+            }
+            let to = claim.then_some(who.id);
+            if !app.db.claim_request(row.id, row.claimed_by, to)? {
+                return Ok(reply("Someone else was faster. Please look again."));
+            }
+            let mut told = message(&if claim {
+                format!("🙋 <@{}>, <@{}> will help you.", row.user, who.id)
+            } else {
+                format!(
+                    "↩️ <@{}> released this ticket. Someone else can claim it.",
+                    who.id
+                )
+            });
+            if claim {
+                told["allowed_mentions"]["users"] = json!([row.user.to_string()]);
+            }
+            let later = app.clone();
+            app.tasks
+                .spawn(async move { answer_later(&later, &who.token, true, &told).await });
+            // Changes the message with the buttons at once.
+            Ok(json!({ "type": 7, "data": {
+                "embeds": [claimed_card(&interaction["message"]["embeds"][0], to)],
+                "components": ticket_buttons(row.id, claim),
+                "allowed_mentions": { "parse": [] },
+            } }))
+        }
+        "delete" => {
+            let mut sure = reply(
+                "Delete this ticket with all its messages, for everyone? This cannot be undone. To keep the conversation, close the ticket instead.",
+            );
+            sure["data"]["components"] = json!([{ "type": 1, "components": [{
+                "type": 2, "style": 4, "label": "Delete for good",
+                "custom_id": format!("{PREFIX}:{}:erase", row.id),
+            }] }]);
+            Ok(sure)
+        }
+        _ => {
+            if !matches!(&*row.state, "open" | "closed")
+                || !app.db.end_request(row.id, &row.state, "deleted", None)?
+            {
+                return Ok(reply("Someone else was faster. Please look again."));
+            }
+            app.tasks.spawn(erase(app.clone(), row, who));
+            Ok(
+                json!({ "type": 7, "data": { "content": "Deleting this ticket…", "components": [] } }),
+            )
+        }
+    }
+}
+
+/// The card of a ticket with the name of the staff member who takes care of it.
+fn claimed_card(old: &Value, by: Option<u64>) -> Value {
+    const NAME: &str = "Claimed by";
+    let mut card = crate::tools::pick(old, &["title", "description", "color", "fields", "footer"]);
+    // An answer may stand below a question with the same words, so only the last field is ours.
+    let mut fields = card["fields"].as_array().cloned().unwrap_or_default();
+    let ours = |f: &Value| {
+        let value = f["value"].as_str().unwrap_or("");
+        f["name"] == NAME && value.starts_with("<@") && f["inline"] == true
+    };
+    if fields.last().is_some_and(ours) {
+        fields.pop();
+    }
+    if let Some(by) = by {
+        fields.push(json!({ "name": NAME, "value": format!("<@{by}>"), "inline": true }));
+    }
+    card["fields"] = json!(fields);
+    card
+}
+
+async fn erase(app: SharedApp, row: RequestRow, who: Person) {
+    let Some(thread) = row.channel else { return };
+    let reason = format!("Ticket deleted by {}", who.id);
+    let mut delete = call(
+        row.server,
+        Method::Delete,
+        format!("channels/{thread}"),
+        None,
+    );
+    delete.reason = Some(&reason);
+    let Err(error) = app.rest.call(delete).await else {
+        return;
+    };
+    if status(&error) == Some(404) {
+        return;
+    }
+    tracing::warn!(error = log_text(&error), "a ticket could not be deleted");
+    if let Err(error) = app.db.end_request(row.id, "deleted", &row.state, None) {
+        tracing::error!(error = log_text(&error), "a ticket could not be restored");
+    }
+    let text =
+        "Discord did not let me delete this. Guildwright needs the Manage Threads permission here.";
+    answer_later(&app, &who.token, false, &message(text)).await;
 }
 
 struct Decided {
@@ -780,6 +932,21 @@ mod tests {
                 json!({ "name": "Name", "value": "[safe]\u{200b}(https://evil.example)" }),
                 json!({ "name": "Pick", "value": "c\na" }),
             ]
+        );
+    }
+
+    #[test]
+    fn claiming_changes_only_our_own_field() {
+        let answer = json!({ "name": "Claimed by", "value": "nobody" });
+        let old = json!({ "title": "Help", "type": "rich", "fields": [answer] });
+        let claimed = claimed_card(&old, Some(5));
+        assert_eq!(claimed["fields"].as_array().unwrap().len(), 2);
+        assert_eq!(claimed["fields"][1]["value"], "<@5>");
+        assert!(claimed.get("type").is_none());
+        assert_eq!(claimed_card(&claimed, None)["fields"], json!([answer]));
+        assert_eq!(
+            claimed_card(&json!({ "title": "x" }), None)["fields"],
+            json!([])
         );
     }
 

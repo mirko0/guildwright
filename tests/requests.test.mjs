@@ -168,6 +168,46 @@ await run("Forms and tickets", async (w) => {
   w.server.channels = w.server.channels.filter((c) => c !== ticket);
   check("a ticket deleted by hand can be opened again", (await w.click(OWNER, desk.message.id, menu, { values: ["0"] })).type === 9);
 
+  console.log("Claiming and deleting");
+  await changeRole(LOW_ROLE, { permissions: "0" });
+  r = await w.click(OWNER, desk.message.id, id);
+  ticket = threads().at(-1); first = newest(ticket.id);
+  const answered = first.embeds[0].fields.length;
+  check("a ticket can be claimed, closed and deleted", ["Claim", "Close ticket", "Delete"].every((b) => controls(first)[b]) && first.components[0].components.length === 3, first);
+  const { Claim, Delete } = controls(first);
+  for (const [what, button] of [["claim", Claim], ["delete", Delete]]) check(`other members cannot ${what} it`, (await w.click(GUEST, first.id, button)).text.includes("Only <@&"));
+  w.server.members[OWNER].push(MOD_ROLE);
+  check("staff cannot claim or delete their own", (await w.click(OWNER, first.id, Claim)).text.includes("Someone else") && (await w.click(OWNER, first.id, Delete)).text.includes("Someone else"));
+  const race = await Promise.all([w.click(MOD, first.id, Claim), w.click(BOSS, first.id, Claim, { permissions: "8" })]);
+  const winner = race[0].type === 7 ? MOD : BOSS;
+  check("only one staff member gets it", race.filter((x) => x.type === 7).length === 1 && race.filter((x) => x.type === 4 && x.flags === PRIVATE).length === 1, race);
+  check("the ticket shows who helps", first.embeds[0].fields.at(-1).value === `<@${winner}>` && first.embeds[0].fields.length === answered + 1 && first.embeds[0].description.includes(OWNER) && controls(first).Release && !controls(first).Claim, first);
+  await until("the member is told", () => Object.values(w.answers).some((a) => a.content?.includes(`<@${winner}> will help you`) && a.allowed_mentions.users.join() === OWNER && !a.flags));
+  const { Release } = controls(first);
+  check("an old claim button changes nothing", (await w.click(MOD, first.id, Claim)).text.includes("already claimed"));
+  if (winner === BOSS) check("others cannot release it", (await w.click(MOD, first.id, Release)).text.includes("can release this"));
+  else check("others cannot release it", (await w.click(GUEST, first.id, Release)).text.includes("Only <@&"));
+  r = await w.click(winner, first.id, Release, { permissions: winner === BOSS ? "8" : "0" });
+  check("the same person can release it", r.type === 7 && controls(first).Claim && first.embeds[0].fields.length === answered, first);
+
+  const gone = () => !threads().includes(ticket), deletes = () => w.calls.filter((c) => c.method === "DELETE" && c.path === `/channels/${ticket.id}`).length;
+  r = await w.click(MOD, first.id, Delete);
+  const sure = r.menu.custom_id;
+  check("deleting asks first", r.type === 4 && r.flags === PRIVATE && r.text.includes("cannot be undone") && r.menu.label === "Delete for good" && !gone(), r);
+  check("the confirmation works for staff only, and only in that ticket", (await w.click(GUEST, "1", sure, { channel: ticket.id })).text.includes("Only <@&") && (await w.click(MOD, "1", sure, { channel: TEXT })).text.includes("no longer active") && (await w.click(MOD, "1", sure)).text.includes("no longer active") && deletes() === 0);
+  w.hook = (c) => (c.method === "DELETE" && c.path === `/channels/${ticket.id}` ? { status: 403, body: { message: "Missing Permissions", code: 50013 } } : undefined);
+  await w.click(MOD, "1", sure, { channel: ticket.id });
+  await until("staff hear that deleting failed", () => Object.values(w.answers).some((a) => a.content?.includes("did not let me delete")));
+  w.hook = null;
+  await w.click(MOD, first.id, controls(first)["Close ticket"]);
+  await until("it is closed", () => ticket.thread_metadata.locked);
+  check("a closed ticket cannot be claimed", (await w.click(MOD, first.id, Claim)).text.includes("already closed"));
+  r = await w.click(MOD, "1", (await w.click(MOD, first.id, Delete)).menu.custom_id, { channel: ticket.id });
+  await until("the ticket is gone", gone);
+  check("but deleted, and Discord's audit log says by whom", r.type === 7 && w.last("DELETE", ticket.id).reason === `Ticket deleted by ${MOD}`, r);
+  check("deleting twice does nothing", (await w.click(MOD, "1", sure, { channel: ticket.id })).text.includes("faster"));
+  check("then the member can open a new one", (await w.click(OWNER, desk.message.id, id)).text.includes("<#"));
+
   console.log("Discord refuses");
   const open = threads().length;
   w.hook = (c) => (c.method === "PUT" && c.path.includes("/thread-members/") ? { status: 403, body: { message: "Missing Access", code: 50001 } } : undefined);

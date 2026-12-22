@@ -100,6 +100,7 @@ Endpoint-level detail is in [DISCORD_API_AUDIT.md](DISCORD_API_AUDIT.md).
 Other limits:
 
 - An interface never gives a role with powerful permissions, not even with approval. This is checked on every click too. A server can have 100 interfaces, and a member can click 10 times at once, then once every 2 seconds. A member can send 5 forms or tickets at once, then one every 2 minutes.
+- Staff roles of a ticket can claim, close and permanently delete it, even without Manage Threads. The preview says so.
 - Messages that the bot posted for someone else can only be edited by members with Manage Messages.
 - One plan holds up to 250 steps and 500 entries. Each user can make 300 calls at once, then 2 per second, and 2,000 changes or plans a day.
 

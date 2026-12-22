@@ -225,14 +225,17 @@ pub struct RequestRow {
     /// The ticket, or the channel with the answers. None until Discord has made it.
     pub channel: Option<u64>,
     pub message: Option<u64>,
-    /// open, accepted, declined, closed, or gone when it never arrived or was deleted.
+    /// open, accepted, declined, closed, deleted, or gone when it never arrived or was removed by
+    /// hand.
     pub state: String,
     pub reason: Option<String>,
     pub created: i64,
+    /// The staff member who takes care of a ticket.
+    pub claimed_by: Option<u64>,
 }
 
 const REQUEST: &str = "SELECT id, guild_id, name, user_id, ticket, staff, roles, channel_id,
-    message_id, state, reason, created FROM requests";
+    message_id, state, reason, created, claimed_by FROM requests";
 
 pub struct Action {
     pub at: i64,
@@ -259,6 +262,10 @@ impl Db {
             conn.execute_batch(
                 "ALTER TABLE connections ADD COLUMN label TEXT NOT NULL DEFAULT ''",
             )?;
+        }
+        // Added later: which staff member takes care of a ticket.
+        if conn.prepare("SELECT claimed_by FROM requests").is_err() {
+            conn.execute_batch("ALTER TABLE requests ADD COLUMN claimed_by TEXT")?;
         }
         Ok(Self(Mutex::new(conn)))
     }
@@ -1192,6 +1199,18 @@ impl Db {
         })
     }
 
+    /// Hands an open ticket from one staff member, or nobody, to another. False if that changed
+    /// meanwhile.
+    pub fn claim_request(&self, id: i64, from: Option<u64>, to: Option<u64>) -> Result<bool> {
+        self.with(|c| {
+            let done = c.execute(
+                "UPDATE requests SET claimed_by = ?3 WHERE id = ?1 AND claimed_by IS ?2 AND state = 'open'",
+                params![id, from.map(|u| u.to_string()), to.map(|u| u.to_string())],
+            )?;
+            Ok(done == 1)
+        })
+    }
+
     pub fn request(&self, guild: u64, id: i64) -> Result<Option<RequestRow>> {
         self.with(|c| {
             c.query_row(
@@ -1326,6 +1345,7 @@ fn read_request(r: &rusqlite::Row) -> rusqlite::Result<RequestRow> {
         state: r.get(9)?,
         reason: r.get(10)?,
         created: r.get(11)?,
+        claimed_by: place(r.get(12)?),
     })
 }
 
@@ -1407,4 +1427,34 @@ fn issue(c: &Transaction, connection: i64) -> rusqlite::Result<Tokens> {
         refresh,
         scope,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_databases_keep_their_tickets() {
+        let path = std::env::temp_dir().join(format!("guildwright-{}.db", secret()));
+        let path = path.to_str().unwrap();
+        let before = SCHEMA.to_owned()
+            + "INSERT INTO requests (guild_id, interface_id, name, user_id, ticket, staff, roles, channel_id, message_id, created, changed)
+               VALUES ('1', '2', 'Help', '3', 1, '4,5', '', '6', '7', 0, 0);";
+        assert!(!before.contains("claimed_by"), "it was added later");
+        Connection::open(path)
+            .unwrap()
+            .execute_batch(&before)
+            .unwrap();
+        for _ in 0..2 {
+            let db = Db::open(path).unwrap();
+            let row = db.last_request(1, 2, "Help", 3).unwrap().unwrap();
+            assert_eq!((&*row.staff, row.channel), (&[4, 5][..], Some(6)));
+            assert!(db.claim_request(row.id, row.claimed_by, Some(9)).unwrap());
+            let row = db.request(1, row.id).unwrap().unwrap();
+            assert_eq!(row.claimed_by, Some(9));
+        }
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{path}{end}"));
+        }
+    }
 }

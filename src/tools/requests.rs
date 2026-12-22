@@ -54,7 +54,7 @@ pub struct Form {
 pub struct Ticket {
     /// Text channel for the private threads. Normally the interface's own channel.
     channel_id: Option<String>,
-    /// Roles whose members are notified and added. Each needs fewer than 100 members and must see the channel.
+    /// Roles whose members are notified and added, and who can claim, close and delete the ticket. Each needs fewer than 100 members and must see the channel.
     staff_role_ids: Vec<String>,
     /// First message in the ticket, up to 1500 characters.
     text: Option<String>,
@@ -237,6 +237,10 @@ async fn check_ticket(
     let where_ = quoted(&channel.name);
     out.details.push(format!(
         "opens a private ticket in {where_} for the member and {}",
+        names.join(", ")
+    ));
+    out.details.push(format!(
+        "{} can claim, close and permanently delete these tickets",
         names.join(", ")
     ));
     if let Some(text) = &ticket.text {
