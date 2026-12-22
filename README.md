@@ -11,7 +11,7 @@ Set up and manage Discord servers by talking to an AI. Guildwright is a Discord 
 - **Your permissions, not the bot's:** the AI can never do more than you could do in Discord yourself.
 - **Risky changes wait for you:** deleting, banning or giving powerful permissions needs your approval on a web page. The AI cannot approve.
 - **Owners stay in control:** they decide who else may use it, and can pause or remove access at any time.
-- **Does not read messages.** The tool for it is switched off for the whole service.
+- **AI apps do not see messages.** The tool for it is switched off for the whole service. The only messages Guildwright reads are those of tickets, if you turn on [transcripts](#ticket-transcripts).
 - **Small:** about 33 MB of memory for 2,000 servers.
 
 ## How it works
