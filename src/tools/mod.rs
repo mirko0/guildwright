@@ -445,15 +445,25 @@ pub const SEVERAL_LOST: &str = "several messages are lost for good";
 impl Draft<'_> {
     /// The user must outrank a role, and so must the bot.
     pub fn check_rank(&self, role: &crate::model::Role) -> Result<()> {
-        if !self.access.user.above(role.rank()) {
+        self.check_user_rank(role)?;
+        if !self.bot_outranks(role) {
             return deny(format!(
-                "The role {} is not below your own highest role, so you cannot change or give it.",
+                "The bot's role is not above {}. Drag the Guildwright role higher in Server Settings > Roles.",
                 quoted(&role.name)
             ));
         }
-        if !Draft::is_new(role.id) && !self.access.bot.above(role.rank()) {
+        Ok(())
+    }
+
+    /// Roles this plan creates start at the bottom, so the bot is always above them.
+    pub fn bot_outranks(&self, role: &crate::model::Role) -> bool {
+        Draft::is_new(role.id) || self.access.bot.above(role.rank())
+    }
+
+    pub fn check_user_rank(&self, role: &crate::model::Role) -> Result<()> {
+        if !self.access.user.above(role.rank()) {
             return deny(format!(
-                "The bot's role is not above {}. Drag the Guildwright role higher in Server Settings > Roles.",
+                "The role {} is not below your own highest role, so you cannot change or give it.",
                 quoted(&role.name)
             ));
         }

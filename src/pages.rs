@@ -310,6 +310,9 @@ pub fn plan(
                 let risk = s.risk.as_ref().map_or(String::new(), |r| {
                     format!("<div>Why you are asked: {}</div>", escape(r))
                 });
+                let skip = s.skip.as_ref().map_or(String::new(), |why| {
+                    format!("<div>This will be left out: {}</div>", escape(why))
+                });
                 let details: String = s
                     .details
                     .iter()
@@ -320,7 +323,10 @@ pub fn plan(
                 } else {
                     format!("<ul>{details}</ul>")
                 };
-                format!("<li><b>{}</b>{risk}{details}</li>", escape(&s.summary))
+                format!(
+                    "<li><b>{}</b>{risk}{skip}{details}</li>",
+                    escape(&s.summary)
+                )
             })
             .collect()
     };
@@ -359,6 +365,27 @@ pub fn plan(
             "The changes are being made",
             format!("{intro}<p>You can close this page.</p>"),
         ),
+        "done" if !plan::left_out(row).is_empty() => {
+            let left_out = plan::left_out(row);
+            let list: String = left_out
+                .iter()
+                .map(|(change, why)| {
+                    format!(
+                        "<li><b>{}</b><div>{}</div></li>",
+                        escape(change),
+                        escape(why)
+                    )
+                })
+                .collect();
+            (
+                "Some changes were left out",
+                format!(
+                    "{intro}<p>{} of {} changes were made. These were not:</p><ul class=changes>{list}</ul><p>You can close this page and return to your AI app.</p>",
+                    steps.len() - left_out.len(),
+                    steps.len()
+                ),
+            )
+        }
         "done" => (
             "All changes were made",
             format!(

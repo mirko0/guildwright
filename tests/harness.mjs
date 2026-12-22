@@ -223,9 +223,11 @@ export class World {
     }
     if (rest === "/roles") {
       if (method === "GET") return [guild.roles];
+      // The bot may not lift a role to its own position or above.
+      const reach = Math.max(...guild.roles.filter((r) => guild.members[BOT].includes(r.id)).map((r) => r.position));
+      if (method === "PATCH" && json.some((r) => r.position >= reach)) return [{ message: "Missing Permissions", code: 50013 }, 400];
       if (method === "PATCH") { for (const r of json) guild.roles.find((x) => x.id === r.id).position = r.position; return [guild.roles]; }
       const made = { ...role(id(), "new", 0, 1), ...json };
-      for (const r of guild.roles) if (r.position >= 1) r.position++;
       guild.roles.push(made); this.made(call, g, 30, made.id);
       return [made];
     }

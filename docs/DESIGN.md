@@ -132,7 +132,7 @@ Reading messages is switched off for the whole service. If it is ever offered, i
 
 Channel topics, usernames and messages can contain text meant to manipulate the AI. Claude can also simply make a mistake. So:
 
-- **Preview, then apply.** Bulk changes produce a stored plan showing the exact differences. The plan is tied to the user and server, expires in 30 minutes and works once. If the server changed meanwhile, it is rejected.
+- **Preview, then apply.** Bulk changes produce a stored plan showing the exact differences. The plan is tied to the user and server, expires in 30 minutes and works once. If the server changed meanwhile, it is rejected. A plan stops at the first failure, except for the order of roles: nothing depends on it, so it is reported and the plan goes on.
 - **Human approval.** The user opens a link and confirms while signed in with the same Discord account. It is required for deleting channels or roles, bans, kicks, prunes, granting powerful permissions, changing `@everyone`, and large batches.
 - Never create roles with Administrator, or grant it.
 - Never return webhook tokens or other secrets to the AI.

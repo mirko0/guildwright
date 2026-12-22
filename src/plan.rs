@@ -67,6 +67,10 @@ pub struct Step {
     pub voice: Option<u64>,
     /// What to remember about a message with buttons or menus once the step is done.
     pub interface: Option<Value>,
+    /// Why this cannot be done. It is shown and reported, but nothing is sent to Discord.
+    pub skip: Option<String>,
+    /// Nothing else depends on this step, so the plan goes on if Discord refuses it.
+    pub optional: bool,
 }
 
 impl Step {
@@ -77,6 +81,18 @@ impl Step {
             summary: summary.into(),
             ..Default::default()
         }
+    }
+    /// Something that was asked for but is not possible.
+    pub fn skipped(summary: impl Into<String>, why: impl Into<String>) -> Self {
+        Self {
+            summary: summary.into(),
+            skip: Some(why.into()),
+            ..Default::default()
+        }
+    }
+    pub fn optional(mut self) -> Self {
+        self.optional = true;
+        self
     }
     pub fn body(mut self, body: Value) -> Self {
         self.body = Some(body);
@@ -312,6 +328,15 @@ async fn build<'a>(
     if draft.steps.is_empty() {
         return deny("Nothing to change: everything is already as asked.");
     }
+    // With nothing left to do, there is no plan to go on with.
+    let skipped: Option<Vec<_>> = draft
+        .steps
+        .iter()
+        .map(|s| Some(format!("{}: {}", s.summary, s.skip.as_ref()?)))
+        .collect();
+    if let Some(skipped) = skipped {
+        return deny(format!("Nothing was changed. {}", skipped.join(" ")));
+    }
     Ok(draft)
 }
 
@@ -385,6 +410,9 @@ fn preview(steps: &[Step]) -> Value {
             if let Some(risk) = &s.risk {
                 out["needs_approval_because"] = json!(risk);
             }
+            if let Some(why) = &s.skip {
+                out["will_be_skipped_because"] = json!(why);
+            }
             out
         })
         .collect()
@@ -396,6 +424,19 @@ pub fn steps(row: &PlanRow) -> Vec<Step> {
 
 pub fn is_open(row: &PlanRow) -> bool {
     matches!(row.status.as_str(), "preview" | "waiting") && row.expires > now()
+}
+
+fn not_done(step: &Step, why: &str) -> Value {
+    json!({ "change": step.summary, "not_done": why })
+}
+
+/// The changes a plan went on without, and why.
+pub fn left_out(row: &PlanRow) -> Vec<(String, String)> {
+    let results: Vec<Value> = serde_json::from_str(&row.results).unwrap_or_default();
+    results
+        .iter()
+        .filter_map(|r| Some((r["change"].as_str()?.into(), r["not_done"].as_str()?.into())))
+        .collect()
 }
 
 /// What the AI gets to see about a plan.
@@ -418,10 +459,15 @@ fn view(app: &App, row: &PlanRow) -> Result<Value> {
             );
         }
         "running" | "failed" | "done" => {
-            out["done"] = json!(format!("{} of {total}", results.len()));
+            let left_out = left_out(row).len();
+            out["done"] = json!(format!("{} of {total}", results.len() - left_out));
             out["results"] = json!(results);
             if status == "running" {
                 out["next"] = json!("Still running. Check it with get_job.");
+            } else if left_out > 0 {
+                out["next"] = json!(
+                    "Some changes were left out. Tell the user which ones and why: see not_done in the results."
+                );
             }
         }
         "expired" => out["next"] = json!("Preview the changes again."),
@@ -636,6 +682,11 @@ async fn run_steps(app: &App, id: &str, start: Start) -> Result<bool> {
         if app.stop.is_cancelled() {
             return Ok(false);
         }
+        if let Some(why) = &step.skip {
+            results.push(not_done(step, why));
+            app.db.save_results(id, &serde_json::to_string(&results)?)?;
+            continue;
+        }
         if checked_at.elapsed() > RECHECK {
             access = still_allowed(app, &row, step).await?;
             checked_at = Instant::now();
@@ -666,6 +717,11 @@ async fn run_steps(app: &App, id: &str, start: Start) -> Result<bool> {
             Ok(answer) => answer,
             // Deleting something that is already gone is what we wanted.
             Err(error) if step.method == "DELETE" && status(&error) == Some(404) => Value::Null,
+            Err(error) if step.optional && matches!(status(&error), Some(400 | 403 | 404)) => {
+                results.push(not_done(step, &explain(&error)));
+                app.db.save_results(id, &serde_json::to_string(&results)?)?;
+                continue;
+            }
             Err(error) => {
                 return deny(format!(
                     "\"{}\" did not work: {}",

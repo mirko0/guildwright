@@ -31,7 +31,7 @@ Endpoint-level detail is in [DISCORD_API_AUDIT.md](DISCORD_API_AUDIT.md).
 | `delete_channels` | Delete channels | Yes |
 | `set_channel_permissions` | Set or remove role and member overrides | For `@everyone` or powerful permissions |
 | `create_roles` | Name, colour, icon, permissions | For powerful permissions |
-| `update_roles` | Edit and reorder roles | For `@everyone` or powerful permissions |
+| `update_roles` | Edit and reorder roles. Roles that the bot cannot move are left out and reported | For `@everyone` or powerful permissions |
 | `delete_roles` | Delete roles | Yes |
 | `update_bot_profile` | The bot's nickname and look in one server | |
 | `list_voice_regions` | Valid regions for voice channels | |

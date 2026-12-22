@@ -51,7 +51,7 @@ await run("Tools", async (w) => {
   await write("create_roles", { roles: [{ name: "Fans", color: "#3498db", shown_separately: true, permissions: ["ATTACH_FILES"], icon: PNG }] }, "POST", "/roles", (b) => b.color === 0x3498db && b.permissions === "32768" && b.icon.startsWith("data:image/png"));
   await risky("create_roles", { roles: [{ name: "Helpers", permissions: ["KICK_MEMBERS"] }] }, "POST", "/roles", (b) => b.permissions === "2");
   await write("update_roles", { roles: [{ role_id: LOW_ROLE, name: "Lower", mentionable: true }] }, "PATCH", `/roles/${LOW_ROLE}`, (b) => b.name === "Lower" && !("permissions" in b));
-  await write("update_roles", { order: [w.roleNamed("Fans").id, LOW_ROLE] }, "PATCH", "/roles", () => w.roleNamed("Fans").position > w.roleById(LOW_ROLE).position && w.roleById(BOT_ROLE).position > w.roleById(LOW_ROLE).position);
+  await write("update_roles", { order: [LOW_ROLE, w.roleNamed("Fans").id] }, "PATCH", "/roles", () => w.roleById(LOW_ROLE).position > w.roleNamed("Fans").position && w.roleById(BOT_ROLE).position > w.roleById(LOW_ROLE).position);
   const old = w.roleById(MINE).permissions;
   await risky("update_roles", { roles: [{ role_id: MINE, add_permissions: ["ADD_REACTIONS"] }] }, "PATCH", `/roles/${MINE}`, (b) => BigInt(b.permissions) === (BigInt(old) | 64n));
   await risky("delete_roles", { role_ids: [w.roleNamed("Helpers").id] }, "DELETE", "/roles/");

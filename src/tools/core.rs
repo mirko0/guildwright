@@ -1473,6 +1473,7 @@ struct RoleEdit {
 struct RoleEdits {
     roles: Vec<RoleEdit>,
     /// Role IDs from highest to lowest. They trade places among themselves; other roles stay put.
+    /// Roles the bot cannot move are left out, and the answer says so.
     order: Vec<String>,
 }
 
@@ -1572,15 +1573,22 @@ async fn update_roles(d: &mut Draft<'_>, a: RoleEdits) -> Result<()> {
     Ok(())
 }
 
+/// Roles that cannot move are left out and flagged, so that the rest of a plan still happens.
 fn order_roles(d: &mut Draft, order: &[String]) -> Result<()> {
-    let mut wanted = Vec::new();
+    const BY_HAND: &str = "Arrange them by hand in Server Settings > Roles.";
+    let (mut asked, mut wanted, mut stuck) = (Vec::new(), Vec::new(), Vec::new());
     for text in order {
         let role = d.role(text)?;
-        if role.id == d.server_id() || wanted.contains(&role.id) {
+        if role.id == d.server_id() || asked.contains(&role.id) {
             return deny("order may name each role once, and not @everyone.");
         }
-        d.check_rank(&role)?;
-        wanted.push(role.id);
+        d.check_user_rank(&role)?;
+        asked.push(role.id);
+        if d.bot_outranks(&role) {
+            wanted.push(role.id);
+        } else {
+            stuck.push(quoted(&role.name));
+        }
     }
     // Lowest first, as Discord counts. The listed roles share the places they hold now.
     let mut all: Vec<_> = d
@@ -1589,47 +1597,67 @@ fn order_roles(d: &mut Draft, order: &[String]) -> Result<()> {
         .roles
         .iter()
         .filter(|r| r.id != d.server_id())
-        .map(|r| (r.rank(), r.id))
+        .cloned()
         .collect();
-    all.sort_unstable();
+    all.sort_unstable_by_key(|r| r.rank());
     let mut next = wanted.iter().rev();
     let sorted: Vec<u64> = all
         .iter()
-        .map(|(_, id)| {
-            if wanted.contains(id) {
+        .map(|r| {
+            if wanted.contains(&r.id) {
                 *next.next().expect("same length")
             } else {
-                *id
+                r.id
             }
         })
         .collect();
+    let place = |id: &u64| sorted.iter().position(|r| r == id);
+    // Naming the bot's own role first is fine: that is where it already is.
+    if !asked.windows(2).all(|w| place(&w[0]) > place(&w[1])) {
+        for name in stuck {
+            d.push(Step::skipped(
+                format!("Move the role {name}"),
+                "Guildwright cannot move its own highest role or anything above it. Move it by hand in Server Settings > Roles.",
+            ));
+        }
+    }
+    let names = |ids: &[u64]| {
+        let name = |id: &u64| all.iter().find(|r| r.id == *id).map(|r| &*r.name);
+        ids.iter().filter_map(name).collect::<Vec<_>>().join(", ")
+    };
+    let detail = format!("from highest to lowest: {}", names(&wanted));
     // Only up to the highest listed role: anything above may be out of the bot's reach.
-    let top = sorted
+    let mut top = sorted
         .iter()
         .rposition(|r| wanted.contains(r))
         .map_or(0, |n| n + 1);
-    if sorted[..top].iter().zip(&all).all(|(a, (_, b))| a == b) {
+    if sorted[..top].iter().zip(&all).all(|(a, b)| *a == b.id) {
         return Ok(());
     }
-    let body: Vec<_> = sorted[..top]
-        .iter()
-        .enumerate()
-        .map(|(n, r)| json!({ "id": id(*r), "position": n + 1 }))
-        .collect();
-    let mut names = Vec::new();
+    // Discord lets roles share a position. Numbering the ones below from 1 could then lift them
+    // over a role that was not listed, so that one has to move up with them.
+    while let Some(above) = all.get(top).filter(|r| r.position <= top as i32) {
+        if !d.access.user.above(above.rank()) || !d.bot_outranks(above) {
+            d.push(
+                Step::skipped(
+                    "Arrange the roles",
+                    format!(
+                        "Discord keeps {} at the same position as roles below it, and it cannot be moved from here. {BY_HAND}",
+                        quoted(&above.name)
+                    ),
+                )
+                .detail(detail),
+            );
+            return Ok(());
+        }
+        top += 1;
+    }
+    let mut body = Vec::new();
     for (n, r) in sorted[..top].iter().enumerate() {
+        body.push(json!({ "id": id(*r), "position": n + 1 }));
         if let Some(role) = d.access.server.roles.iter_mut().find(|x| x.id == *r) {
             role.position = n as i32 + 1;
         }
-    }
-    for r in &wanted {
-        names.push(
-            d.access
-                .server
-                .role(*r)
-                .map(|r| r.name.to_string())
-                .unwrap_or_default(),
-        );
     }
     d.push(
         Step::new(
@@ -1637,8 +1665,9 @@ fn order_roles(d: &mut Draft, order: &[String]) -> Result<()> {
             format!("guilds/{}/roles", d.server_id()),
             "Arrange the roles",
         )
-        .detail(format!("from highest to lowest: {}", names.join(", ")))
-        .body(body.into()),
+        .detail(detail)
+        .body(body.into())
+        .optional(),
     );
     Ok(())
 }
