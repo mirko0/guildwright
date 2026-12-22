@@ -489,7 +489,7 @@ export class World {
     return { get, post, cookie, csrf, setCookie, to, landed: back.headers.get("location"), connection: async () => (await get("/connections")).html.match(/\/panel\/connections\/(\d+)/)?.[1] };
   }
   async slash(name, user, permissions, options = [], { tamper = false, age = 0, resolved } = {}) {
-    const body = JSON.stringify(name === "ping" ? { type: 1 } : name === "invite" ? { type: 2, ...(user ? { guild_id: MINE, member: { user: { id: user }, permissions } } : { user: { id: OTHER } }), data: { name } } : { type: 2, guild_id: MINE, member: { user: { id: user }, permissions }, data: { name: "mcp", resolved, options: [{ name, options }] } });
+    const body = JSON.stringify(name === "ping" ? { type: 1 } : ["invite", "panel"].includes(name) ? { type: 2, ...(user ? { guild_id: MINE, member: { user: { id: user }, permissions } } : { user: { id: OTHER } }), data: { name } } : { type: 2, guild_id: MINE, member: { user: { id: user }, permissions }, data: { name: "mcp", resolved, options: [{ name, options }] } });
     return this.interaction(body, { tamper, age });
   }
   /** Sends something as Discord would, with its signature. */

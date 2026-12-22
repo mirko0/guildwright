@@ -79,8 +79,8 @@ These also need the public address. While the service is running, set **Interact
 | `/mcp confirm` | Owner | After an ownership change, keep the access given earlier |
 | `/mcp disconnect` | Everyone | Disconnect all AI apps from your own account |
 | `/mcp forget` | Owner | Delete everything stored about the server |
-| `/panel` in a browser | Everyone | See [the panel](#the-panel) |
 | `/invite` | Everyone, also in a private chat with the bot | Get the link to add the bot to a server. While **Public Bot** is off, it only works for you |
+| `/panel` | Everyone, also in a private chat with the bot | Get a button that opens [the panel](#the-panel) |
 
 Access never adds to what a member may do in Discord; it can only be narrower.
 

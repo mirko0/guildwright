@@ -86,7 +86,9 @@ await run("Login", async (w) => {
   check("ping is answered", (await w.slash("ping")).json?.type === 1);
   const invites = [(await w.slash("invite", OTHER, "0")).json.data, (await w.slash("invite")).json.data];
   check("/invite gives anyone the link, also in a private chat", invites.every((d) => d.flags === 64 && d.components[0].components[0].url.includes("permissions=8866461766385655")), invites);
-  check("/invite is registered next to /mcp", JSON.parse(w.last("PUT", "/commands").body).map((c) => c.name).join() === "mcp,invite");
+  const panels = [(await w.slash("panel", OTHER, "0")).json.data, (await w.slash("panel")).json.data];
+  check("/panel gives anyone the panel's address, also in a private chat", panels.every((d) => d.flags === 64 && d.components[0].components[0].url === w.base + "/panel"), panels);
+  check("/invite and /panel are registered next to /mcp", JSON.parse(w.last("PUT", "/commands").body).map((c) => c.name).join() === "mcp,invite,panel");
   check("changed request is refused", (await w.slash("pause", OWNER, "8", [], { tamper: true })).status === 401);
   check("old request is refused", (await w.slash("pause", OWNER, "8", [], { age: 600 })).status === 401);
   check("ordinary member is refused", (await w.slash("pause", OTHER, "1024")).text.includes("Only the server owner"));
