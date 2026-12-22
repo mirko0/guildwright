@@ -187,6 +187,8 @@ export class World {
     if (url === "/soundboard-default-sounds") return [[{ sound_id: "1", name: "quack", emoji_name: "🦆" }]];
     // The private answer to a click, which belongs to the click and not to a webhook.
     if (method === "PATCH" && (m = url.match(/^\/webhooks\/\d+\/(click-secret-\d+)\/messages\/@original$/))) { this.answers[m[1]] = json; return [{ id: id() }]; }
+    // A further private answer to the same click.
+    if (method === "POST" && (m = url.match(/^\/webhooks\/\d+\/(click-secret-\d+)$/))) { this.answers[m[1]] = { ...json, further: true }; return []; }
     if ((m = url.match(/^\/webhooks\/(\d+)(\/.*)?$/))) {
       const hook = this.webhooks[m[1]];
       if (!hook) return missing("Webhook");
@@ -272,7 +274,8 @@ export class World {
     let m;
     if (!rest) {
       if (method === "DELETE") { this.guilds[g].channels = list.filter((c) => c.id !== id); return [found]; }
-      if (method === "PATCH") Object.assign(found, json);
+      if (method === "PATCH" && found.thread_metadata) Object.assign(found.thread_metadata, json);
+      else if (method === "PATCH") Object.assign(found, json);
       return [found];
     }
     if ((m = rest.match(/^\/permissions\/(\d+)$/))) {
@@ -294,7 +297,7 @@ export class World {
       if (method === "DELETE") { delete this.messages[m[1]]; return []; }
       return [Object.assign(this.messages[m[1]], json)];
     }
-    if (/\/threads$/.test(rest)) { const made = channel(String(this.nextId++), g, json.type ?? 11, json.name, { parent_id: id }); list.push(made); this.made(call, g, 110, made.id); return [made, 201]; }
+    if (/\/threads$/.test(rest)) { const made = channel(String(this.nextId++), g, json.type ?? 11, json.name, { parent_id: id, thread_metadata: { archived: false, locked: false } }); list.push(made); this.made(call, g, 110, made.id); return [made, 201]; }
     if (/archived/.test(rest)) return [{ threads: [], has_more: false }];
     if (/reactions\/[^/]+$/.test(rest) && method === "GET") return [[account(GUEST)]];
     if (/answers/.test(rest)) return [{ users: [account(GUEST)] }];
@@ -493,12 +496,15 @@ export class World {
    * A member uses a button, or chooses `values` in a menu. Waits for the final answer.
    * `type` is Discord's number for the first one: 4 answers at once, 5 and 6 answer later.
    */
-  async click(user, message, custom_id, { values, guild = MINE, ...how } = {}) {
+  async click(user, message, custom_id, { values, submit, guild = MINE, permissions = "0", ...how } = {}) {
     const token = "click-secret-" + ++this.clicks;
-    const { status, json } = await this.interaction(JSON.stringify({ type: 3, token, guild_id: guild, member: { user: { id: user }, roles: this.server.members[user] ?? [], permissions: "0" }, message: { id: message }, data: { custom_id, component_type: values ? 3 : 2, values } }), how);
+    // `submit` sends a pop-up back, with an answer for each field: a text, or a list of choices.
+    const fields = submit && { components: Object.entries(submit).map(([id, v]) => ({ type: 18, component: { custom_id: id, ...(Array.isArray(v) ? { type: 3, values: v } : { type: 4, value: v }) } })) };
+    const { status, json } = await this.interaction(JSON.stringify({ type: submit ? 5 : 3, token, guild_id: guild, member: { user: { id: user, username: account(user).username }, roles: this.server.members[user] ?? [], permissions }, message: this.messages[message] ?? { id: message }, data: { custom_id, ...(fields ?? { component_type: values ? 3 : 2, values }) } }), how);
     if (json?.type === 5 || json?.type === 6) await until("the click is answered", () => this.answers[token]);
     const data = this.answers[token] ?? json?.data;
-    return { status, type: json?.type, flags: json?.data?.flags, text: data?.content, menu: data?.components?.[0]?.components[0], data };
+    if (json?.type === 6 && !data.further && this.messages[message]) Object.assign(this.messages[message], data);
+    return { status, custom_id: json?.data?.custom_id, type: json?.type, flags: json?.data?.flags, text: data?.content, menu: data?.components?.[0]?.components?.[0], data };
   }
   grant(user, level, days) { return this.slash("grant", OWNER, "8", [{ name: "user", value: user }, { name: "level", value: level }, ...(days ? [{ name: "days", value: days }] : [])]); }
 

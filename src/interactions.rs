@@ -73,8 +73,8 @@ pub async fn handle(
                 "data": { "content": text, "flags": 64, "allowed_mentions": { "parse": [] } }
             })))
         }
-        // A button or menu in one of our own messages.
-        Some(3) => Ok(Json(crate::interfaces::click(&app, &interaction))),
+        // A button or menu in one of our own messages, or a pop-up that it opened.
+        Some(3 | 5) => Ok(Json(crate::interfaces::click(&app, &interaction).await)),
         _ => Err(StatusCode::BAD_REQUEST),
     }
 }

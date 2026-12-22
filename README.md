@@ -7,7 +7,7 @@ Set up and manage Discord servers by talking to an AI. Guildwright is a Discord 
 > Make a support server for my plugins: channels per product, a forum with tags, rules, and a message where members pick which updates they want.
 
 - **66 tools** for channels, roles, permissions, onboarding, AutoMod, events, emoji, webhooks, moderation and messages. See [the full list](docs/TOOLS.md).
-- **Interfaces for members:** messages with buttons and menus, described in plain words. See [below](#interfaces-for-members).
+- **Interfaces for members:** role pickers, application forms and support tickets, described in plain words. See [below](#interfaces-for-members).
 - **Your permissions, not the bot's:** the AI can never do more than you could do in Discord yourself.
 - **Risky changes wait for you:** deleting, banning or giving powerful permissions needs your approval on a web page. The AI cannot approve.
 - **Owners stay in control:** they decide who else may use it, and can pause or remove access at any time.
@@ -114,16 +114,25 @@ An interface is a message with buttons and menus that members use themselves. Ju
 
 - **Roles:** a button gives a role, takes it, or both in turn. A menu lets members have one of its roles, or several. Either can be limited to members with a certain role.
 - **Private answers:** buttons and menus that reply only to the person who used them.
+- **Forms:** a button opens a pop-up with up to five questions, and the answers are posted in a channel you choose. Staff can get **Accept** and **Decline** buttons there, and accepting can give roles.
+- **Tickets:** a button opens a private thread for the member and your staff, if you like with questions first. Both can close it.
 - **Changing it:** ask the AI. The same message is updated.
+
+> Add an "Apply as tester" button that asks for their experience and which plugin they use. Post the answers in #staff-chat, let Staff Team decide, and give accepted people the Tester role. Also a "Get help" button that opens a ticket with Staff Team.
+
+Guildwright sends no direct messages. To see a decision, members use the same button again. They can have one open request or ticket per button.
 
 What keeps it safe:
 
 - Members can never give themselves a role with powerful permissions, in the server or in one channel. This is checked again on every click, so a button stops working if its role becomes powerful later.
-- You approve every interface that changes roles, and every later change to what it does with them.
-- Clicks only do what is stored for that button. No AI is involved, and clicks are not stored.
+- Accepting a form cannot give such a role either, and nobody decides about their own request, except administrators.
+- You approve every interface that changes roles, and every later change to what it does with them or who decides.
+- Clicks only do what is stored for that button. No AI is involved, and clicks are not stored. Answers to forms are only in Discord; Guildwright just remembers who asked and how it ended.
 - `/mcp pause` stops the AI but leaves buttons working. `/mcp interfaces` turns the buttons off.
 
 The Guildwright role must be above the roles it hands out, in **Server Settings > Roles**. Buttons under a custom name and picture need a webhook that Guildwright created.
+
+For tickets, staff and members must be able to see the channel, and members need **Send Messages in Threads** there. Discord adds a role to a ticket only if it has fewer than 100 members. Anyone with **Manage Threads** sees all tickets.
 
 ## Message reading is off
 
@@ -149,6 +158,7 @@ It runs the real program against a fake Discord, which checks every request agai
 | `security.test.mjs` | Other servers, gaining power, private channels, approval, losing access, secrets |
 | `interfaces.test.mjs` | Buttons and menus: building, clicking, gaining power, forged clicks, switching off |
 | `panel.test.mjs` | The panel: signing in, access, connections, forged requests |
+| `requests.test.mjs` | Forms, decisions and tickets: asking, deciding, closing, and who may not |
 | `restart.test.mjs` | Crashes in the middle of a plan, and restoring a backup |
 
 Add a name, such as `login`, to run one file. With `SHOW_MEMORY=1` and `GUILDS=2000`, `login` also measures memory (Windows).
@@ -164,6 +174,7 @@ Add a name, such as `login`, to run one file. With `SHOW_MEMORY=1` and `GUILDS=2
 | `src/rest.rs` | Requests to Discord: fair sharing, rate limits, stopping servers that keep failing |
 | `src/interactions.rs` | Slash commands |
 | `src/interfaces.rs` | What happens when a member uses a button or menu |
+| `src/requests.rs` | Forms, staff decisions and tickets |
 | `src/gateway.rs`, `src/cache.rs` | Shards and the compact cache |
 | `src/db.rs` | Storage; tokens are only kept as hashes |
 | `src/panel.rs`, `src/web.rs`, `src/web/` | The panel, and the style and scripts of all pages |

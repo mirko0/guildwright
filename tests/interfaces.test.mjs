@@ -132,8 +132,8 @@ await run("Interfaces", async (w) => {
   await refused("an unknown interface", { ...simple({ channel_id: undefined }), interface_id: BOT_MESSAGE }, "no such interface");
 
   console.log("Gaining power");
-  await refused("a role with powerful permissions", simple({ blocks: [{ buttons: [{ label: "x", role_ids: [MOD_ROLE] }] }] }), "never give themselves");
-  await refused("the same in a menu", one({ menu: { label: "x", options: [{ label: "a", role_ids: [MOD_ROLE] }] } }), "never give themselves");
+  await refused("a role with powerful permissions", simple({ blocks: [{ buttons: [{ label: "x", role_ids: [MOD_ROLE] }] }] }), "never gives");
+  await refused("the same in a menu", one({ menu: { label: "x", options: [{ label: "a", role_ids: [MOD_ROLE] }] } }), "never gives");
   await refused("a role of a bot", simple({ blocks: [{ buttons: [{ label: "x", role_ids: [BOT_ROLE], mode: "take" }] }] }), "cannot be taken");
   await refused("everyone", simple({ blocks: [{ buttons: [{ label: "x", role_ids: [MINE] }] }] }), "cannot be given");
   await w.grant(MOD, "full");

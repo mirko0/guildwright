@@ -1,4 +1,5 @@
-//! Buttons and menus for members: what they may do, and what happens on a click.
+//! Buttons and menus for members: what they may do, and what happens on a click. Forms and
+//! tickets continue in requests.rs.
 //!
 //! An interface is a message of ours together with a stored list of what its controls do. A click
 //! only tells us which control was used; what it does is read from the database, and whether that
@@ -8,6 +9,7 @@ use crate::{
     db::InterfaceRow,
     discord::{App, SharedApp, log_text},
     model::{Actor, Role, Server, perm},
+    requests::{self, Ask, Asked},
     rest::{COMMANDS, Call, encode, status},
 };
 use anyhow::{Context, Result};
@@ -20,7 +22,7 @@ use twilight_http::request::Method;
 /// Starts the ID of every control of ours.
 const PREFIX: &str = "gw";
 /// Only the person who clicked sees the answer.
-const PRIVATE: u64 = 64;
+pub const PRIVATE: u64 = 64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +43,9 @@ pub struct Choice {
     pub reply: Option<String>,
     /// How Discord shows this option, in a menu that opens privately.
     pub option: Option<Value>,
+    /// A form or ticket. Left out when unused, so that older controls keep their key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
 }
 
 impl Choice {
@@ -68,8 +73,10 @@ pub struct Control {
 impl Control {
     /// What it does with roles, without texts. None if it has nothing to do with roles.
     pub fn effect(&self) -> Option<Value> {
-        let roles: Vec<_> = self.choices.iter().map(|c| (&c.roles, c.mode)).collect();
-        let any = roles.iter().any(|(r, _)| !r.is_empty());
+        let roles: Vec<_> = (self.choices.iter())
+            .map(|c| (&c.roles, c.mode, c.ask.as_ref().and_then(Ask::gives)))
+            .collect();
+        let any = (roles.iter()).any(|(r, _, by_staff)| !r.is_empty() || by_staff.is_some());
         any.then(|| json!([self.needs, self.menu.as_ref().map(|m| m.several), roles]))
     }
 }
@@ -161,7 +168,7 @@ pub fn problem(server: &Server, bot: &Actor, role: u64, give: bool) -> Option<St
     let powers = if give { gained(server, role) } else { 0 };
     (powers != 0).then(|| {
         format!(
-            "{name} has powerful permissions, which nobody may give themselves: {}",
+            "{name} has powerful permissions, which an interface never gives: {}",
             perm::names(powers).join(", ")
         )
     })
@@ -186,6 +193,12 @@ pub fn problems(server: &Server, bot: &Actor, controls: &Controls) -> Vec<String
             let give = choice.mode != Mode::Take;
             let roles = choice.role_ids();
             out.extend(roles.iter().filter_map(|r| problem(server, bot, *r, give)));
+            if let Some(ask) = &choice.ask {
+                let given = ask.gives().map_or(&[][..], |(roles, _)| roles);
+                let given = given.iter().filter_map(|r| r.parse().ok());
+                out.extend(given.filter_map(|r| problem(server, bot, r, true)));
+                out.extend(requests::problems(server, bot, ask));
+            }
         }
         let needed = control.needs.as_ref().and_then(|n| n.parse().ok());
         if needed.is_some_and(|n| server.role(n).is_none()) {
@@ -216,14 +229,14 @@ pub fn store(app: &App, server: u64, user: u64, change: &Value, answer: &Value) 
     )
 }
 
-fn id(v: &Value) -> Option<u64> {
+pub fn id(v: &Value) -> Option<u64> {
     v.as_str().and_then(|s| s.parse().ok())
 }
 
 // ---------- clicks ----------
 
-/// Mentions show a role in its colour, and never notify anyone here.
-fn mentions(roles: &[u64]) -> String {
+/// Mentions show a role in its colour. They notify only where a message allows it.
+pub fn mentions(roles: &[u64]) -> String {
     let list: Vec<_> = roles.iter().map(|r| format!("<@&{r}>")).collect();
     list.join(", ")
 }
@@ -243,11 +256,11 @@ fn describe(changes: &Changes) -> String {
     lines.join("\n").chars().take(2000).collect()
 }
 
-fn message(text: &str) -> Value {
+pub fn message(text: &str) -> Value {
     json!({ "content": text, "allowed_mentions": { "parse": [] } })
 }
 
-fn reply(text: &str) -> Value {
+pub fn reply(text: &str) -> Value {
     let mut data = message(text);
     data["flags"] = json!(PRIVATE);
     json!({ "type": 4, "data": data })
@@ -279,8 +292,14 @@ fn own_menu(control: &Control, key: &str, interface: u64, held: &[u64]) -> Value
 
 /// The first answer to a click. Changing roles can take longer than the 3 seconds that Discord
 /// waits, so it goes on in the background.
-pub fn click(app: &SharedApp, interaction: &Value) -> Value {
-    match answer(app, interaction) {
+pub async fn click(app: &SharedApp, interaction: &Value) -> Value {
+    let used = interaction["data"]["custom_id"].as_str().unwrap_or("");
+    let answer = if used.split(':').next() == Some(requests::PREFIX) {
+        requests::act(app, interaction)
+    } else {
+        answer(app, interaction).await
+    };
+    match answer {
         Ok(answer) => answer,
         Err(error) => {
             tracing::error!(error = log_text(&error), "a click failed");
@@ -289,11 +308,13 @@ pub fn click(app: &SharedApp, interaction: &Value) -> Value {
     }
 }
 
-fn answer(app: &SharedApp, interaction: &Value) -> Result<Value> {
+async fn answer(app: &SharedApp, interaction: &Value) -> Result<Value> {
     let data = &interaction["data"];
     let member = &interaction["member"];
     let mut parts = data["custom_id"].as_str().unwrap_or("").split(':');
     let (prefix, key, other) = (parts.next(), parts.next(), parts.next());
+    // Only in a pop-up, and in the button that sends a form again.
+    let named_choice: Option<usize> = parts.next().and_then(|n| n.parse().ok());
     // A private menu names the interface it belongs to, because it is a message of its own.
     let interface = other
         .and_then(|o| o.parse().ok())
@@ -333,19 +354,39 @@ fn answer(app: &SharedApp, interaction: &Value) -> Result<Value> {
     {
         return Ok(reply(&format!("You need the role <@&{needed}> for this.")));
     }
+    let picked: Vec<usize> = (data["values"].as_array().into_iter().flatten())
+        .filter_map(|v| v.as_str()?.parse().ok())
+        .collect();
+    let number = named_choice.or(picked.first().copied()).unwrap_or(0);
+    if let Some(choice) = control.choices.get(number)
+        && let Some(ask) = &choice.ask
+    {
+        let asked = Asked {
+            server,
+            interface,
+            key,
+            choice: number,
+            ask,
+            reply: choice.reply.as_deref(),
+            again: named_choice.is_some(),
+        };
+        return requests::start(app, asked, interaction).await;
+    }
+    if interaction["type"] == 5 {
+        return Ok(reply(
+            "This was just changed. Please use the updated message.",
+        ));
+    }
     let from_menu = data["component_type"] == 3;
     if control.menu.is_some() && !from_menu {
         let mut out = reply("Choose what you want. Remove a choice to drop that role.");
         out["data"]["components"] = own_menu(control, key, interface, &held);
         return Ok(out);
     }
-    let picked: Vec<usize> = (data["values"].as_array().into_iter().flatten())
-        .filter_map(|v| v.as_str()?.parse().ok())
-        .collect();
     let changes = if control.menu.is_some() {
         choose(control, &picked, &held)
     } else {
-        let choice = control.choices.get(picked.first().copied().unwrap_or(0));
+        let choice = control.choices.get(number);
         press(choice.context("a choice that does not exist")?, &held)
     };
     if changes.give.is_empty() && changes.take.is_empty() && control.menu.is_none() {
@@ -388,7 +429,23 @@ struct Click {
 }
 
 async fn finish(app: SharedApp, mut click: Click) {
-    let text = match change_roles(&app, &mut click).await {
+    let title: String = (click.title.chars())
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    let reason = format!("Chosen by the member in \"{title}\"");
+    let all: Vec<_> = (click.changes.give.iter().map(|r| (*r, true)))
+        .chain(click.changes.take.iter().map(|r| (*r, false)))
+        .collect();
+    let held = &mut click.held;
+    let keep = |role: u64, given: bool| {
+        held.retain(|r| *r != role);
+        if given {
+            held.push(role);
+        }
+    };
+    let changed = change_roles(&app, click.server, click.user, &all, &reason, keep).await;
+    let text = match changed {
         Ok(None) => describe(&click.changes),
         Ok(Some(why)) => {
             tracing::info!(server = click.server, "a click was refused");
@@ -404,6 +461,17 @@ async fn finish(app: SharedApp, mut click: Click) {
     if let Some((control, key, interface)) = &click.menu {
         body["components"] = own_menu(control, key, *interface, &click.held);
     }
+    answer_later(&app, &click.token, false, &body).await;
+}
+
+/// Changes our first answer to a click, or adds another message after it.
+pub async fn answer_later(app: &App, token: &str, another: bool, body: &Value) {
+    let path = format!("webhooks/{}/{}", app.config.client_id, encode(token));
+    let (method, path) = if another {
+        (Method::Post, path)
+    } else {
+        (Method::Patch, format!("{path}/messages/@original"))
+    };
     // Discord knows the answer only after it has received our first one, which may still be on
     // its way when there was nothing to change.
     for wait in [250, 1000, 3000] {
@@ -412,13 +480,9 @@ async fn finish(app: SharedApp, mut click: Click) {
             .rest
             .call(Call {
                 server: COMMANDS,
-                method: Method::Patch,
-                path: format!(
-                    "webhooks/{}/{}/messages/@original",
-                    app.config.client_id,
-                    encode(&click.token)
-                ),
-                body: Some(&body),
+                method,
+                path: path.clone(),
+                body: Some(body),
                 reason: None,
                 upload: None,
                 bot: false,
@@ -436,9 +500,19 @@ async fn finish(app: SharedApp, mut click: Click) {
     tracing::warn!("a click could not be answered in time");
 }
 
-/// Returns the reason if this may not be done now. Keeps `held` in step with what was done.
-async fn change_roles(app: &App, click: &mut Click) -> Result<Option<String>> {
-    let server = click.server;
+/// Changes a member's roles for the controls of an interface. Returns the reason if this may not
+/// be done now. `done` hears about every change that worked.
+pub async fn change_roles(
+    app: &App,
+    server: u64,
+    user: u64,
+    all: &[(u64, bool)],
+    reason: &str,
+    mut done: impl FnMut(u64, bool),
+) -> Result<Option<String>> {
+    if all.is_empty() {
+        return Ok(None);
+    }
     let bot_id = app.config.client_id;
     let (current, bot) = tokio::try_join!(
         app.current_server(server),
@@ -448,9 +522,6 @@ async fn change_roles(app: &App, click: &mut Click) -> Result<Option<String>> {
         return Ok(Some("Guildwright is not in this server".into()));
     };
     let bot = Actor::new(&current, bot_id, &bot, crate::db::now());
-    let all = (click.changes.give.iter().map(|r| (*r, true)))
-        .chain(click.changes.take.iter().map(|r| (*r, false)));
-    let all: Vec<_> = all.collect();
     // Checked before the first request, so that nothing is done by halves.
     if let Some(why) = all
         .iter()
@@ -458,29 +529,19 @@ async fn change_roles(app: &App, click: &mut Click) -> Result<Option<String>> {
     {
         return Ok(Some(why));
     }
-    let title: String = click
-        .title
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(80)
-        .collect();
-    let reason = format!("Chosen by the member in \"{title}\"");
     for (role, give) in all {
         app.rest
             .call(Call {
                 server,
-                method: if give { Method::Put } else { Method::Delete },
-                path: format!("guilds/{server}/members/{}/roles/{role}", click.user),
+                method: if *give { Method::Put } else { Method::Delete },
+                path: format!("guilds/{server}/members/{user}/roles/{role}"),
                 body: None,
-                reason: Some(&reason),
+                reason: Some(reason),
                 upload: None,
                 bot: true,
             })
             .await?;
-        click.held.retain(|r| *r != role);
-        if give {
-            click.held.push(role);
-        }
+        done(*role, *give);
     }
     Ok(None)
 }
@@ -494,7 +555,7 @@ mod tests {
             roles: roles.iter().map(u64::to_string).collect(),
             mode,
             reply: Some(format!("about {roles:?}")),
-            option: None,
+            ..Default::default()
         }
     }
 

@@ -67,6 +67,8 @@ pub struct App {
     calls: Mutex<Allowance>,
     /// The same for members who use buttons and menus.
     clicks: Mutex<Allowance>,
+    /// The same for forms they send and tickets they open.
+    requests: Mutex<Allowance>,
     /// Names of people, only for showing them on the panel.
     names: Mutex<HashMap<u64, (Instant, String)>>,
     /// Member lists that owners look at now. None when Discord does not let us list members.
@@ -362,6 +364,7 @@ impl App {
             files: tokio::sync::Semaphore::new(3),
             calls: Mutex::default(),
             clicks: Mutex::default(),
+            requests: Mutex::default(),
             names: Mutex::default(),
             people: Mutex::default(),
             stop: Default::default(),
@@ -399,6 +402,11 @@ impl App {
     /// Allows bursts of 10 clicks and one every 2 seconds in the long run.
     pub fn allow_click(&self, user: u64) -> bool {
         spend(&self.clicks, user, 10.0, 0.5)
+    }
+
+    /// Allows 5 forms or tickets at once and one every 2 minutes in the long run.
+    pub fn allow_request(&self, user: u64) -> bool {
+        spend(&self.requests, user, 5.0, 1.0 / 120.0)
     }
 
     /// The server as the Gateway keeps it up to date, or else as Discord describes it now.

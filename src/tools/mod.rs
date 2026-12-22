@@ -5,6 +5,7 @@ mod core;
 mod interfaces;
 mod messages;
 mod moderation;
+mod requests;
 #[cfg(test)]
 mod tests;
 

@@ -13,6 +13,7 @@ mod oauth;
 mod pages;
 mod panel;
 mod plan;
+mod requests;
 mod rest;
 mod time;
 mod tools;

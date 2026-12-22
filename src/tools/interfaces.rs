@@ -3,6 +3,7 @@
 use super::{
     community::webhook,
     messages::{message_link, web_address, writable},
+    requests::{Form, Ticket, ask},
     *,
 };
 use crate::{
@@ -16,6 +17,8 @@ use serde::Serialize;
 /// Discord's limits for messages made of components.
 const MAX_PARTS: usize = 40;
 const MAX_TEXT: usize = 4000;
+/// A click on one of these would mean two things.
+const NOT_BOTH: &str = "A form or ticket does not go together with role_ids. To give roles after a decision, use the form's accept_role_ids.";
 /// Leaves room for the line about removed roles.
 const MAX_REPLY: usize = 1800;
 const MAX_INTERFACES: usize = 100;
@@ -42,7 +45,7 @@ pub fn specs() -> Vec<Spec> {
             "Save interface",
             save,
             Save,
-            "Post a designed message with buttons and menus that members use: pick roles, get private answers, open links. With interface_id, replace an existing one; read it with list_interfaces first. Needs the user's approval when members can change their roles with it. The result's id is the interface_id."
+            "Post a designed message with buttons and menus that members use: pick roles, get private answers, fill in forms, open tickets, open links. With interface_id, replace an existing one; read it with list_interfaces first. Needs the user's approval when it can change members' roles. The result's id is the interface_id."
         ),
         spec!(
             Write,
@@ -83,8 +86,12 @@ struct Button {
     role_ids: Vec<String>,
     /// Normally toggle: get the roles, or lose them if the member has them all.
     mode: Option<Mode>,
-    /// Private answer. With roles, it replaces the normal confirmation.
+    /// Private answer. With roles, a form or a ticket, it replaces the normal confirmation.
     reply: Option<String>,
+    /// Ask questions in a pop-up, such as an application or a bug report. Staff can accept or decline.
+    form: Option<Form>,
+    /// Open a private thread for the member and staff. With a form, ask its questions first.
+    ticket: Option<Ticket>,
     /// Only members with this role may use it.
     needs_role_id: Option<String>,
 }
@@ -98,8 +105,12 @@ struct MenuOption {
     description: Option<String>,
     emoji: Option<String>,
     role_ids: Vec<String>,
-    /// Private answer. With roles, it replaces the normal confirmation.
+    /// Private answer. With roles, a form or a ticket, it replaces the normal confirmation.
     reply: Option<String>,
+    /// As for buttons.
+    form: Option<Form>,
+    /// As for buttons.
+    ticket: Option<Ticket>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -147,13 +158,17 @@ struct Save {
 
 /// The message and what its controls do.
 #[derive(Default)]
-struct Built {
+pub(super) struct Built {
+    /// The channel it is posted in.
+    pub home: String,
     parts: Vec<Value>,
     controls: Controls,
-    details: Vec<String>,
+    pub details: Vec<String>,
     /// Why the roles need approval.
     risks: Vec<String>,
-    roles: Vec<String>,
+    pub roles: Vec<String>,
+    /// Who can give which roles by accepting a form.
+    pub given: Vec<String>,
     text: usize,
 }
 
@@ -172,7 +187,7 @@ impl Built {
     }
 }
 
-fn short_text(text: &str, most: usize, what: &str) -> Result<()> {
+pub(super) fn short_text(text: &str, most: usize, what: &str) -> Result<()> {
     if text.trim().is_empty() || text.chars().count() > most {
         return deny(format!("{what} must have 1 to {most} characters."));
     }
@@ -187,7 +202,12 @@ fn add_emoji(part: &mut Value, text: Option<&String>) {
 }
 
 /// Checks a role that members get or lose by themselves, and makes its reference final.
-fn own_role(d: &Draft, out: &mut Built, text: &mut String, mode: Mode) -> Result<String> {
+pub(super) fn own_role(
+    d: &Draft,
+    out: &mut Built,
+    text: &mut String,
+    mode: Mode,
+) -> Result<String> {
     d.access.require(perm::MANAGE_ROLES, None)?;
     let role = d.role(text)?;
     let name = quoted(&role.name);
@@ -200,7 +220,7 @@ fn own_role(d: &Draft, out: &mut Built, text: &mut String, mode: Mode) -> Result
         let powers = gained(&d.access.server, &role);
         if powers != 0 {
             return deny(format!(
-                "Members can never give themselves {name}, because it has powerful permissions: {}. Remove those from the role, or use another role.",
+                "An interface never gives {name}, because it has powerful permissions: {}. Remove those from the role, or use another role.",
                 list_names(powers)
             ));
         }
@@ -232,12 +252,17 @@ fn checked_reply(d: &Draft, reply: &mut Option<String>) -> Result<String> {
     Ok(format!(", answers privately: {text}"))
 }
 
-fn button(d: &Draft, out: &mut Built, b: &mut Button) -> Result<Value> {
+async fn button(d: &Draft<'_>, out: &mut Built, b: &mut Button) -> Result<Value> {
     short_text(&b.label, 80, "A button's label")?;
     let mut part = json!({ "type": 2, "label": b.label });
     add_emoji(&mut part, b.emoji.as_ref());
     if let Some(url) = &b.url {
-        if !b.role_ids.is_empty() || b.reply.is_some() || b.needs_role_id.is_some() {
+        if !b.role_ids.is_empty()
+            || b.reply.is_some()
+            || b.needs_role_id.is_some()
+            || b.form.is_some()
+            || b.ticket.is_some()
+        {
             return deny("A button with a url only opens it. Use another button for the rest.");
         }
         web_address(url)?;
@@ -247,17 +272,22 @@ fn button(d: &Draft, out: &mut Built, b: &mut Button) -> Result<Value> {
         part["url"] = json!(url);
         return Ok(part);
     }
-    if b.role_ids.is_empty() && b.reply.is_none() {
+    let asks = b.form.is_some() || b.ticket.is_some();
+    if b.role_ids.is_empty() && b.reply.is_none() && !asks {
         return deny(format!(
-            "The button {} does nothing. Give it role_ids, a reply or a url.",
+            "The button {} does nothing. Give it role_ids, a reply, a form, a ticket or a url.",
             quoted(&b.label)
         ));
+    }
+    if asks && !b.role_ids.is_empty() {
+        return deny(NOT_BOTH);
     }
     let mode = b.mode.unwrap_or_default();
     let names = (b.role_ids.iter_mut())
         .map(|r| own_role(d, out, r, mode))
         .collect::<Result<Vec<_>>>()?;
     let does = match (names.is_empty(), mode) {
+        (true, _) if asks => "asks the member".to_owned(),
         (true, _) => "no roles".to_owned(),
         (_, Mode::Toggle) => format!("gives or takes {}", names.join(", ")),
         (_, Mode::Give) => format!("gives {}", names.join(", ")),
@@ -267,6 +297,7 @@ fn button(d: &Draft, out: &mut Built, b: &mut Button) -> Result<Value> {
     let says = checked_reply(d, &mut b.reply)?;
     out.details
         .push(format!("button {}{only}: {does}{says}", quoted(&b.label)));
+    let ask = ask(d, out, &b.label, &mut b.form, &mut b.ticket).await?;
     part["style"] = json!(match b.color.unwrap_or_default() {
         Color::Blue => 1,
         Color::Gray => 2,
@@ -281,12 +312,13 @@ fn button(d: &Draft, out: &mut Built, b: &mut Button) -> Result<Value> {
             mode,
             reply: b.reply.clone(),
             option: None,
+            ask,
         }],
     })?);
     Ok(part)
 }
 
-fn menu(d: &Draft, out: &mut Built, m: &mut Menu) -> Result<Value> {
+async fn menu(d: &Draft<'_>, out: &mut Built, m: &mut Menu) -> Result<Value> {
     short_text(&m.label, 80, "A menu's label")?;
     if m.options.is_empty() || m.options.len() > 25 {
         return deny("A menu needs 1 to 25 options.");
@@ -306,23 +338,30 @@ fn menu(d: &Draft, out: &mut Built, m: &mut Menu) -> Result<Value> {
     let mut choices = Vec::new();
     for (n, o) in m.options.iter_mut().enumerate() {
         short_text(&o.label, 100, "An option's label")?;
-        if o.role_ids.is_empty() && o.reply.is_none() {
+        let asks = o.form.is_some() || o.ticket.is_some();
+        if o.role_ids.is_empty() && o.reply.is_none() && !asks {
             return deny(format!(
-                "The option {} does nothing. Give it role_ids or a reply.",
+                "The option {} does nothing. Give it role_ids, a reply, a form or a ticket.",
                 quoted(&o.label)
             ));
+        }
+        if asks && !o.role_ids.is_empty() {
+            return deny(NOT_BOTH);
         }
         let names = (o.role_ids.iter_mut())
             .map(|r| own_role(d, out, r, Mode::Toggle))
             .collect::<Result<Vec<_>>>()?;
         let says = checked_reply(d, &mut o.reply)?;
-        let does = if names.is_empty() {
+        let does = if asks {
+            "asks the member".into()
+        } else if names.is_empty() {
             "no roles".into()
         } else {
             names.join(", ")
         };
         out.details
             .push(format!("option {}: {does}{says}", quoted(&o.label)));
+        let ask = ask(d, out, &o.label, &mut o.form, &mut o.ticket).await?;
         let mut option = json!({ "label": o.label, "value": n.to_string() });
         if let Some(text) = &o.description {
             short_text(text, 100, "An option's description")?;
@@ -334,6 +373,7 @@ fn menu(d: &Draft, out: &mut Built, m: &mut Menu) -> Result<Value> {
             mode: Mode::Toggle,
             reply: o.reply.clone(),
             option: Some(option),
+            ask,
         });
     }
     let options: Vec<_> = choices.iter().map(|c| c.option.clone()).collect();
@@ -356,8 +396,11 @@ fn menu(d: &Draft, out: &mut Built, m: &mut Menu) -> Result<Value> {
 }
 
 /// Turns blocks into Discord's components. Also makes all role references in them final.
-fn build(d: &Draft, title: &str, blocks: &mut [Block]) -> Result<Built> {
-    let mut out = Built::default();
+async fn build(d: &Draft<'_>, title: &str, blocks: &mut [Block], home: String) -> Result<Built> {
+    let mut out = Built {
+        home,
+        ..Default::default()
+    };
     short_text(title, 200, "The title")?;
     let heading = out.text(&format!("## {title}"));
     out.parts.push(heading);
@@ -392,7 +435,7 @@ fn build(d: &Draft, title: &str, blocks: &mut [Block]) -> Result<Built> {
         }
         let mut row: Vec<Value> = Vec::new();
         for b in &mut block.buttons {
-            let part = button(d, &mut out, b)?;
+            let part = button(d, &mut out, b).await?;
             if let Some(text) = &mut b.text {
                 *text = d.link(text);
                 short_text(text, MAX_TEXT, "A button's text")?;
@@ -410,13 +453,13 @@ fn build(d: &Draft, title: &str, blocks: &mut [Block]) -> Result<Built> {
         }
         end_row(&mut out.parts, &mut row);
         if let Some(m) = &mut block.menu {
-            let part = menu(d, &mut out, m)?;
+            let part = menu(d, &mut out, m).await?;
             out.parts.push(part);
         }
     }
     if out.controls.is_empty() {
         return deny(
-            "This has nothing to use. Add a button or menu with roles or a reply, or use send_message.",
+            "This has nothing to use. Add a button or menu with roles, a reply, a form or a ticket, or use send_message.",
         );
     }
     if out.text > MAX_TEXT {
@@ -493,8 +536,14 @@ async fn save(d: &mut Draft<'_>, mut a: Save) -> Result<()> {
             "Interfaces are switched off in this server. The owner can turn them on with /mcp interfaces.",
         );
     }
-    let built = build(d, &a.title, &mut a.blocks)?;
     let old = a.interface_id.as_ref().map(|i| saved(d, i)).transpose()?;
+    let home = match (&old, &a.channel_id, &a.webhook_id) {
+        (Some(row), ..) => row.channel.to_string(),
+        (_, Some(channel), _) => channel.clone(),
+        (.., Some(hook)) => id(own_webhook(d, hook).await?.0.1.id),
+        _ => return deny("Give either channel_id or webhook_id."),
+    };
+    let mut built = build(d, &a.title, &mut a.blocks, home).await?;
     let mut body = json!({
         "flags": COMPONENTS,
         "allowed_mentions": { "parse": [] },
@@ -574,14 +623,17 @@ async fn save(d: &mut Draft<'_>, mut a: Save) -> Result<()> {
         }
     };
     step.details.extend(built.details);
-    if !built.roles.is_empty() && !same_roles(old.as_ref(), &built.controls)? {
-        let mut roles = built.roles;
-        roles.sort_unstable();
-        roles.dedup();
-        step = step.risk(format!(
-            "members can change these roles by themselves: {}",
-            roles.join(", ")
-        ));
+    let any = !built.roles.is_empty() || !built.given.is_empty();
+    if any && !same_roles(old.as_ref(), &built.controls)? {
+        built.roles.sort_unstable();
+        built.roles.dedup();
+        if !built.roles.is_empty() {
+            step = step.risk(format!(
+                "members can change these roles by themselves: {}",
+                built.roles.join(", ")
+            ));
+        }
+        step = built.given.into_iter().fold(step, Step::risk);
         step = built.risks.into_iter().fold(step, Step::risk);
     }
     let mut design = json!({ "title": a.title, "color": a.color, "blocks": a.blocks });

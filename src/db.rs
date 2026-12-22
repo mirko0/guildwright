@@ -60,6 +60,14 @@ CREATE TABLE IF NOT EXISTS interfaces (
     title TEXT NOT NULL, design TEXT NOT NULL, controls TEXT NOT NULL, at INTEGER NOT NULL,
     PRIMARY KEY (guild_id, message_id));
 CREATE TABLE IF NOT EXISTS interfaces_off (guild_id TEXT PRIMARY KEY, by_user TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, interface_id TEXT NOT NULL,
+    name TEXT NOT NULL, user_id TEXT NOT NULL, ticket INTEGER NOT NULL, staff TEXT NOT NULL,
+    roles TEXT NOT NULL, channel_id TEXT, message_id TEXT, state TEXT NOT NULL DEFAULT 'open',
+    reason TEXT, created INTEGER NOT NULL, changed INTEGER NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS requests_open
+    ON requests (guild_id, interface_id, name, user_id) WHERE state = 'open';
+CREATE INDEX IF NOT EXISTS requests_user ON requests (guild_id, interface_id, user_id);
 ";
 
 pub fn now() -> i64 {
@@ -195,6 +203,37 @@ pub struct InterfaceRow {
     pub controls: String,
 }
 
+/// A form that somebody has to decide about, or a ticket. See requests.rs.
+pub struct NewRequest<'a> {
+    pub interface: u64,
+    pub name: &'a str,
+    pub user: u64,
+    pub ticket: bool,
+    /// Roles that may decide, and roles that an accepted member gets.
+    pub staff: &'a [u64],
+    pub roles: &'a [u64],
+}
+
+pub struct RequestRow {
+    pub id: i64,
+    pub server: u64,
+    pub name: String,
+    pub user: u64,
+    pub ticket: bool,
+    pub staff: Vec<u64>,
+    pub roles: Vec<u64>,
+    /// The ticket, or the channel with the answers. None until Discord has made it.
+    pub channel: Option<u64>,
+    pub message: Option<u64>,
+    /// open, accepted, declined, closed, or gone when it never arrived or was deleted.
+    pub state: String,
+    pub reason: Option<String>,
+    pub created: i64,
+}
+
+const REQUEST: &str = "SELECT id, guild_id, name, user_id, ticket, staff, roles, channel_id,
+    message_id, state, reason, created FROM requests";
+
 pub struct Action {
     pub at: i64,
     pub user_id: u64,
@@ -245,6 +284,12 @@ impl Db {
                 "DELETE FROM plans WHERE created < ?1 AND status != 'running'",
                 [now() - 30 * DAY],
             )?;
+            c.execute(
+                "DELETE FROM requests WHERE changed < ?1 AND state != 'open'",
+                [now() - 90 * DAY],
+            )?;
+            // Nobody will decide about these any more.
+            c.execute("DELETE FROM requests WHERE created < ?1", [now() - 365 * DAY])?;
             // Plans that never ran.
             c.execute(
                 "DELETE FROM plans WHERE expires < ?1 - 3600 AND status IN ('preview', 'waiting', 'rejected')",
@@ -797,6 +842,7 @@ impl Db {
                 "message_reading",
                 "interfaces",
                 "interfaces_off",
+                "requests",
             ] {
                 c.execute(&format!("DELETE FROM {table} WHERE guild_id = ?1"), [&id])?;
             }
@@ -1102,6 +1148,82 @@ impl Db {
         })
     }
 
+    /// Remembers a request before it is sent. None if the member already has the same one open.
+    pub fn add_request(&self, guild: u64, new: &NewRequest) -> Result<Option<i64>> {
+        self.with(|c| {
+            let added = c.execute(
+                "INSERT INTO requests (guild_id, interface_id, name, user_id, ticket, staff, roles, created, changed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) ON CONFLICT DO NOTHING",
+                params![
+                    guild.to_string(),
+                    new.interface.to_string(),
+                    new.name,
+                    new.user.to_string(),
+                    new.ticket,
+                    ids(new.staff),
+                    ids(new.roles),
+                    now()
+                ],
+            )?;
+            Ok((added == 1).then(|| c.last_insert_rowid()))
+        })
+    }
+
+    /// Where Discord put it.
+    pub fn place_request(&self, id: i64, channel: u64, message: u64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE requests SET channel_id = ?2, message_id = ?3 WHERE id = ?1",
+                params![id, channel.to_string(), message.to_string()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Moves a request from one state to another. False if someone else was faster.
+    pub fn end_request(&self, id: i64, from: &str, to: &str, reason: Option<&str>) -> Result<bool> {
+        self.with(|c| {
+            // Going back to open fails if the member has sent a new one meanwhile.
+            let done = c.execute(
+                "UPDATE OR IGNORE requests SET state = ?3, reason = ?4, changed = ?5 WHERE id = ?1 AND state = ?2",
+                params![id, from, to, reason, now()],
+            )?;
+            Ok(done == 1)
+        })
+    }
+
+    pub fn request(&self, guild: u64, id: i64) -> Result<Option<RequestRow>> {
+        self.with(|c| {
+            c.query_row(
+                &format!("{REQUEST} WHERE id = ?1 AND guild_id = ?2"),
+                params![id, guild.to_string()],
+                read_request,
+            )
+            .optional()
+        })
+    }
+
+    /// The member's latest request from one control. An open one comes first.
+    pub fn last_request(
+        &self,
+        guild: u64,
+        interface: u64,
+        name: &str,
+        user: u64,
+    ) -> Result<Option<RequestRow>> {
+        self.with(|c| {
+            c.query_row(
+                &format!(
+                    "{REQUEST} WHERE guild_id = ?1 AND interface_id = ?2 AND name = ?3 AND user_id = ?4
+                     ORDER BY state = 'open' DESC, id DESC LIMIT 1"
+                ),
+                params![guild.to_string(), interface.to_string(), name, user.to_string()],
+                read_request,
+            )
+            .optional()
+        })
+    }
+
     // ---------- backups ----------
 
     /// Writes a complete, consistent copy of the database.
@@ -1121,6 +1243,10 @@ impl Db {
                 ),
                 ("grants", "SELECT count(*) FROM grants"),
                 ("interfaces", "SELECT count(*) FROM interfaces"),
+                (
+                    "requests_open",
+                    "SELECT count(*) FROM requests WHERE state = 'open'",
+                ),
                 (
                     "plans_running",
                     "SELECT count(*) FROM plans WHERE status = 'running'",
@@ -1173,6 +1299,33 @@ fn read_interface(r: &rusqlite::Row) -> rusqlite::Result<InterfaceRow> {
         title: r.get(3)?,
         design: r.get(4)?,
         controls: r.get(5)?,
+    })
+}
+
+fn ids(list: &[u64]) -> String {
+    let list: Vec<_> = list.iter().map(u64::to_string).collect();
+    list.join(",")
+}
+
+fn read_ids(text: String) -> Vec<u64> {
+    text.split(',').filter_map(|i| i.parse().ok()).collect()
+}
+
+fn read_request(r: &rusqlite::Row) -> rusqlite::Result<RequestRow> {
+    let place = |text: Option<String>| text.map(number);
+    Ok(RequestRow {
+        id: r.get(0)?,
+        server: number(r.get(1)?),
+        name: r.get(2)?,
+        user: number(r.get(3)?),
+        ticket: r.get(4)?,
+        staff: read_ids(r.get(5)?),
+        roles: read_ids(r.get(6)?),
+        channel: place(r.get(7)?),
+        message: place(r.get(8)?),
+        state: r.get(9)?,
+        reason: r.get(10)?,
+        created: r.get(11)?,
     })
 }
 
