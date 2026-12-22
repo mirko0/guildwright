@@ -1,0 +1,50 @@
+[Unit]
+Description=Guildwright (Discord bot and MCP server, 127.0.0.1:8110)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=guildwright
+Group=guildwright
+# Owned by root, mode 600. systemd reads it before switching to the service user.
+EnvironmentFile=/etc/guildwright/env
+Environment=BACKUP_PATH=/var/lib/guildwright/backups
+ExecStart=/opt/guildwright/guildwright
+WorkingDirectory=/var/lib/guildwright
+StateDirectory=guildwright
+StateDirectoryMode=0700
+Restart=on-failure
+# Every start logs in to Discord, which limits logins per day.
+RestartSec=30
+# The program shuts down cleanly on SIGINT.
+KillSignal=SIGINT
+# Leaves time to finish the current step of running plans.
+TimeoutStopSec=40
+
+MemoryHigh=384M
+MemoryMax=512M
+CPUQuota=100%
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

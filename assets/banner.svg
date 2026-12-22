@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="240" viewBox="0 0 680 240">
+  <rect width="680" height="240" fill="#14594A"/>
+  <text x="40" y="104" font-family="Segoe UI, Arial, sans-serif" font-weight="700" font-size="58" letter-spacing="-1.5" fill="#F4E9D2">Guildwright</text>
+  <text x="43" y="146" font-family="Segoe UI, Arial, sans-serif" font-size="21" fill="#F4E9D2">Build your server by asking.</text>
+  <g transform="translate(540 122) scale(.29) rotate(35) translate(-512 -530)">
+    <rect x="466" y="440" width="92" height="430" rx="46" fill="#F4E9D2"/>
+    <path d="M314 220H710a66 66 0 0 1 66 66V434a66 66 0 0 1-66 66H420L318 598V500H314a66 66 0 0 1-66-66V286a66 66 0 0 1 66-66Z" fill="#F2A33A" stroke="#14594A" stroke-width="28" stroke-linejoin="round" paint-order="stroke"/>
+    <g fill="#14594A"><circle cx="392" cy="360" r="34"/><circle cx="512" cy="360" r="34"/><circle cx="632" cy="360" r="34"/></g>
+  </g>
+</svg>

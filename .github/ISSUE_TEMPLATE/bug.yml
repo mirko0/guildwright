@@ -1,0 +1,19 @@
+name: Bug
+description: Something does not work as described
+body:
+  - type: markdown
+    attributes:
+      value: Please leave out tokens, secrets and other people's data. Report security problems privately, as described in SECURITY.md.
+  - type: textarea
+    attributes:
+      label: What did you do, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Log
+      description: The lines around the problem, if you run Guildwright yourself.
+      render: text
+  - type: input
+    attributes:
+      label: Version or commit

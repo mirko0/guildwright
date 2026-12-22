@@ -1,0 +1,12 @@
+/target
+# Notes, pictures and server details that belong to one installation.
+/private
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.db
+*.db-shm
+*.db-wal
+/backups
