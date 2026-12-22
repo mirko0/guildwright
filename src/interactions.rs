@@ -51,17 +51,16 @@ pub async fn handle(
     match interaction["type"].as_u64() {
         Some(1) => Ok(Json(json!({ "type": 1 }))),
         // For everyone, also in a private chat with the bot.
-        Some(2) if interaction["data"]["name"] == "invite" => {
-            let button = json!({ "type": 2, "style": 5, "label": "Add Guildwright", "url": app.config.install_url() });
-            Ok(Json(json!({
-                "type": 4,
-                "data": {
-                    "content": "Add Guildwright to a server where you have the Manage Server permission. The server's owner can then connect an AI app to it.",
-                    "components": [{ "type": 1, "components": [button] }],
-                    "flags": 64
-                }
-            })))
-        }
+        Some(2) if interaction["data"]["name"] == "invite" => Ok(link(
+            "Add Guildwright to a server where you have the Manage Server permission. The server's owner can then connect an AI app to it.",
+            "Add Guildwright",
+            app.config.install_url(),
+        )),
+        Some(2) if interaction["data"]["name"] == "panel" => Ok(link(
+            "Manage your AI connections, your servers and changes that wait for your approval. Sign in there with Discord.",
+            "Open the panel",
+            app.config.panel_url(),
+        )),
         Some(2) => {
             let text = command(&app, &interaction).await.unwrap_or_else(|error| {
                 tracing::error!(error = log_text(&error), "slash command failed");
@@ -77,6 +76,15 @@ pub async fn handle(
         Some(3 | 5) => Ok(Json(crate::interfaces::click(&app, &interaction).await)),
         _ => Err(StatusCode::BAD_REQUEST),
     }
+}
+
+/// A reply with a button that opens a page. Only the person who ran the command sees it.
+fn link(text: &str, label: &str, url: String) -> Json<Value> {
+    let button = json!({ "type": 2, "style": 5, "label": label, "url": url });
+    Json(json!({
+        "type": 4,
+        "data": { "content": text, "components": [{ "type": 1, "components": [button] }], "flags": 64 }
+    }))
 }
 
 fn id(v: &Value) -> Option<u64> {
@@ -338,6 +346,11 @@ pub async fn register(app: &App) -> anyhow::Result<()> {
         "type": 1,
         "name": "invite",
         "description": "Get the link to add Guildwright to your own server",
+        "contexts": [0, 1],
+    }, {
+        "type": 1,
+        "name": "panel",
+        "description": "Open the Guildwright website to manage your servers and AI apps",
         "contexts": [0, 1],
     }]);
     if !app.config.message_reading
